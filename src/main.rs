@@ -1,0 +1,232 @@
+mod identity;
+
+use anyhow::{Context, Result, ensure};
+use bytes::Bytes;
+use clap::Parser;
+use futures_util::TryStreamExt;
+use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
+use hyper::body::{Frame, Incoming};
+use hyper::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE};
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper::{Method, Request, Response, StatusCode};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use rusqlite::Connection;
+use std::convert::Infallible;
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io;
+use std::net::SocketAddr;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use subtle::ConstantTimeEq;
+use synanc::Catalog;
+use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
+use tokio_util::io::ReaderStream;
+
+#[derive(Parser)]
+#[command(
+    version,
+    about = "Serve a read-only book collection to a paired reader"
+)]
+struct Args {
+    /// Directory containing the laptop's books
+    library: PathBuf,
+    /// Bind to the laptop's Wi-Fi IP to allow the reader to connect
+    #[arg(long, default_value = "127.0.0.1:8787")]
+    listen: SocketAddr,
+    /// Directory for the private pairing key and digest cache
+    #[arg(long)]
+    state_dir: Option<PathBuf>,
+    /// Print the secret pairing code for entry on the reader
+    #[arg(long)]
+    show_pairing: bool,
+}
+
+type Body = UnsyncBoxBody<Bytes, io::Error>;
+
+struct Service {
+    catalog: Mutex<Catalog>,
+    authorization: String,
+}
+
+fn default_state_dir() -> Result<PathBuf> {
+    if cfg!(target_os = "macos") {
+        return Ok(
+            PathBuf::from(std::env::var_os("HOME").context("set --state-dir")?)
+                .join("Library/Application Support/synanc"),
+        );
+    }
+    if let Some(state) = std::env::var_os("XDG_STATE_HOME") {
+        return Ok(PathBuf::from(state).join("synanc"));
+    }
+    Ok(
+        PathBuf::from(std::env::var_os("HOME").context("set --state-dir")?)
+            .join(".local/state/synanc"),
+    )
+}
+
+fn open_db(state: &Path, library: &Path) -> Result<Connection> {
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(state)?;
+    ensure!(
+        !state.canonicalize()?.starts_with(library),
+        "state directory must be outside the library"
+    );
+    let path = state.join("synanc.sqlite3");
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(&path)?;
+    Ok(Connection::open(path)?)
+}
+
+fn manifest(catalog: &mut Catalog) -> Result<Vec<u8>> {
+    let start = Instant::now();
+    let (manifest, stats) = catalog.scan()?;
+    let json = serde_json::to_vec(&manifest)?;
+    eprintln!(
+        "{} files, hashed {} ({} bytes) in {:.2?}",
+        manifest.files.len(),
+        stats.hashed_files,
+        stats.hashed_bytes,
+        start.elapsed()
+    );
+    Ok(json)
+}
+
+#[tokio::main(flavor = "multi_thread", worker_threads = 2)]
+async fn main() -> Result<()> {
+    let args = Args::parse();
+    let root = fs::canonicalize(&args.library).context("opening library directory")?;
+    let state = match args.state_dir {
+        Some(path) => path,
+        None => default_state_dir()?,
+    };
+    let mut db = open_db(&state, &root)?;
+    let identity = identity::Identity::load(&mut db, &state)?;
+    let mut catalog = Catalog::open(&root, db)?;
+    eprintln!("Indexing the library. The first pass reads each source file.");
+    manifest(&mut catalog)?;
+    let listener = TcpListener::bind(args.listen)
+        .await
+        .context("binding HTTPS listener")?;
+    eprintln!("Listening on https://{}", listener.local_addr()?);
+    if args.show_pairing {
+        println!("{}", identity.pairing_code);
+    }
+    let service = Arc::new(Service {
+        catalog: Mutex::new(catalog),
+        authorization: identity.authorization,
+    });
+    let connections = Arc::new(Semaphore::new(32));
+    loop {
+        let (socket, _) = listener.accept().await?;
+        let Ok(permit) = connections.clone().try_acquire_owned() else {
+            continue;
+        };
+        let tls = identity.tls.clone();
+        let service = service.clone();
+        tokio::spawn(async move {
+            let _permit = permit;
+            let Ok(Ok(stream)) =
+                tokio::time::timeout(Duration::from_secs(10), tls.accept(socket)).await
+            else {
+                return;
+            };
+            let _ = http1::Builder::new()
+                .timer(TokioTimer::new())
+                .header_read_timeout(Duration::from_secs(20))
+                .max_headers(32)
+                .serve_connection(
+                    TokioIo::new(stream),
+                    service_fn(move |req| serve(service.clone(), req)),
+                )
+                .await;
+        });
+    }
+}
+
+fn full(status: StatusCode, data: impl Into<Bytes>, mime: &'static str) -> Response<Body> {
+    Response::builder()
+        .status(status)
+        .header(CONTENT_TYPE, mime)
+        .header(CACHE_CONTROL, "no-store")
+        .body(
+            Full::new(data.into())
+                .map_err(|never| match never {})
+                .boxed_unsync(),
+        )
+        .unwrap()
+}
+
+fn error(status: StatusCode) -> Response<Body> {
+    full(
+        status,
+        status.canonical_reason().unwrap_or("Error"),
+        "text/plain",
+    )
+}
+
+async fn serve(
+    service: Arc<Service>,
+    req: Request<Incoming>,
+) -> Result<Response<Body>, Infallible> {
+    let provided = req
+        .headers()
+        .get(AUTHORIZATION)
+        .map(|h| h.as_bytes())
+        .unwrap_or_default();
+    if !bool::from(service.authorization.as_bytes().ct_eq(provided)) {
+        return Ok(error(StatusCode::UNAUTHORIZED));
+    }
+    if req.method() != Method::GET {
+        return Ok(error(StatusCode::METHOD_NOT_ALLOWED));
+    }
+    let path = req.uri().path().to_owned();
+    let response = tokio::task::spawn_blocking(move || -> Result<Response<Body>> {
+        let mut catalog = service
+            .catalog
+            .lock()
+            .map_err(|_| anyhow::anyhow!("catalog lock poisoned"))?;
+        if path == "/v1/manifest" {
+            return Ok(full(
+                StatusCode::OK,
+                manifest(&mut catalog)?,
+                "application/json",
+            ));
+        }
+        let Some(digest) = path.strip_prefix("/v1/blobs/") else {
+            return Ok(error(StatusCode::NOT_FOUND));
+        };
+        let file = match catalog.open_blob(digest) {
+            Ok(Some(file)) => file,
+            Ok(None) => return Ok(error(StatusCode::NOT_FOUND)),
+            Err(e) => {
+                eprintln!("Book changed or unavailable: {e:#}");
+                return Ok(error(StatusCode::CONFLICT));
+            }
+        };
+        let size = file.metadata()?.len();
+        let stream = ReaderStream::with_capacity(tokio::fs::File::from_std(file), 128 * 1024);
+        Ok(Response::builder()
+            .header(CONTENT_TYPE, "application/octet-stream")
+            .header(CONTENT_LENGTH, size)
+            .header(CACHE_CONTROL, "no-store")
+            .body(StreamBody::new(stream.map_ok(Frame::data)).boxed_unsync())?)
+    })
+    .await;
+    match response {
+        Ok(Ok(response)) => Ok(response),
+        failed => {
+            eprintln!("Request failed: {failed:?}");
+            Ok(error(StatusCode::SERVICE_UNAVAILABLE))
+        }
+    }
+}
