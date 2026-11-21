@@ -1,0 +1,75 @@
+package dev.synanc.reader
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import java.nio.file.Files
+import java.nio.file.Path
+
+internal class Index(context: Context) : SQLiteOpenHelper(context, "index.sqlite3", null, 1) {
+    init {
+        setWriteAheadLoggingEnabled(true)
+    }
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE folders (root TEXT PRIMARY KEY, library TEXT NOT NULL, stage TEXT NOT NULL)")
+        db.execSQL("CREATE TABLE books (root TEXT, path TEXT, sha256 TEXT NOT NULL, PRIMARY KEY (root, path))")
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        error("Unknown index version $oldVersion")
+    }
+
+    fun bind(root: Path, library: String): Pair<Path, Records> {
+        val key = root.toString()
+        val db = writableDatabase
+        db.beginTransaction()
+        val stage = try {
+            val name = db.rawQuery("SELECT library, stage FROM folders WHERE root = ?", arrayOf(key)).use {
+                if (it.moveToFirst()) {
+                    require(library == it.getString(0)) { "This destination is paired with another library." }
+                    it.getString(1)
+                } else null
+            }
+            val existing = name?.let { root.resolve(it) }
+            val attrs = existing?.let(::attributes)
+            val path = if (existing != null && attrs != null) {
+                require(attrs.isDirectory) { "Staging directory was replaced" }
+                existing
+            } else {
+                val created = Files.createTempDirectory(root, ".synanc-")
+                db.delete("books", "root = ?", arrayOf(key))
+                db.execSQL("INSERT OR REPLACE INTO folders VALUES (?, ?, ?)",
+                    arrayOf(key, library, created.fileName.toString()))
+                created
+            }
+            db.setTransactionSuccessful()
+            path
+        } finally {
+            db.endTransaction()
+        }
+        return stage to object : Records {
+            override fun entries(): Map<String, String> {
+                val rows = HashMap<String, String>()
+                db.rawQuery("SELECT path, sha256 FROM books WHERE root = ?", arrayOf(key)).use {
+                    while (it.moveToNext()) rows[it.getString(0)] = it.getString(1)
+                }
+                return rows
+            }
+
+            override fun record(book: Book) {
+                val values = ContentValues().apply {
+                    put("root", key)
+                    put("path", book.path)
+                    put("sha256", book.sha256)
+                }
+                db.replaceOrThrow("books", null, values)
+            }
+
+            override fun forget(path: String) {
+                db.delete("books", "root = ? AND path = ?", arrayOf(key, path))
+            }
+        }
+    }
+}

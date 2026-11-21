@@ -1,0 +1,97 @@
+package dev.synanc.reader
+
+import org.json.JSONObject
+import java.io.FilterInputStream
+import java.io.IOException
+import java.io.InputStream
+import java.net.URI
+import java.net.URL
+import java.net.URLConnection
+import java.security.MessageDigest
+import java.security.cert.CertificateException
+import java.security.cert.X509Certificate
+import java.util.Base64
+import javax.net.ssl.HostnameVerifier
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLContext
+import javax.net.ssl.X509TrustManager
+
+internal class PinnedTrust(private val pin: ByteArray) : X509TrustManager {
+    fun matches(cert: X509Certificate): Boolean =
+        MessageDigest.isEqual(pin, MessageDigest.getInstance("SHA-256").digest(cert.encoded))
+
+    override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+        val cert = chain?.firstOrNull() ?: throw CertificateException("Missing laptop certificate")
+        if (!matches(cert)) throw CertificateException("Laptop certificate does not match the pairing code")
+        cert.checkValidity()
+    }
+
+    override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+
+    override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
+        throw CertificateException("Client certificates are unsupported")
+    }
+}
+
+internal class Remote(address: String, code: String, private val connect: (URL) -> URLConnection) {
+    private val origin: URI
+    private val trust: PinnedTrust
+    private val auth: String
+    private val tls: SSLContext
+
+    init {
+        val uri = URI(if ("://" in address) address else "https://$address")
+        require(uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.userInfo == null &&
+            uri.query == null && uri.fragment == null && (uri.path.isEmpty() || uri.path == "/") &&
+            (uri.port == -1 || uri.port in 1..65535)) { "Enter the laptop's HTTPS address and port" }
+        origin = uri
+        val key = Base64.getUrlDecoder().decode(code.trim())
+        require(key.size == 48) { "Enter the pairing code printed by the laptop" }
+        trust = PinnedTrust(key.copyOfRange(0, 32))
+        auth = "Bearer " + Base64.getUrlEncoder().withoutPadding().encodeToString(key.copyOfRange(32, 48))
+        tls = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }
+    }
+
+    private fun open(path: String): InputStream {
+        val conn = connect(origin.resolve(path).toURL()) as HttpsURLConnection
+        try {
+            conn.sslSocketFactory = tls.socketFactory
+            conn.hostnameVerifier = HostnameVerifier { _, session ->
+                val cert = session.peerCertificates.firstOrNull() as? X509Certificate
+                cert != null && trust.matches(cert)
+            }
+            conn.instanceFollowRedirects = false
+            conn.useCaches = false
+            conn.connectTimeout = 10_000
+            conn.readTimeout = 120_000
+            conn.setRequestProperty("Authorization", auth)
+            conn.setRequestProperty("Accept-Encoding", "identity")
+            val status = conn.responseCode
+            if (status != 200) throw IOException("Laptop returned HTTP $status for ${path.substringBeforeLast('/')}")
+            return object : FilterInputStream(conn.inputStream) {
+                override fun close() {
+                    try { super.close() } finally { conn.disconnect() }
+                }
+            }
+        } catch (e: Exception) {
+            conn.disconnect()
+            throw e
+        }
+    }
+
+    fun manifest(): Manifest {
+        val json = open("/v1/manifest").bufferedReader(Charsets.UTF_8).use { JSONObject(it.readText()) }
+        require(json.getInt("version") == 1) { "Unsupported laptop protocol version" }
+        val library = json.getString("library")
+        require(Regex("[0-9a-f]{32}").matches(library)) { "Invalid library identity" }
+        val files = json.getJSONArray("files")
+        val books = List(files.length()) { i ->
+            val entry = files.getJSONObject(i)
+            Book(entry.getString("path"), entry.getLong("size"), entry.getString("sha256"))
+        }
+        val ignored = json.getJSONArray("ignored")
+        return Manifest(library, books, (0 until ignored.length()).map { ignored.getString(it) }.toSet())
+    }
+
+    fun blob(book: Book): InputStream = open("/v1/blobs/${book.sha256}")
+}
