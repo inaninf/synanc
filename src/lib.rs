@@ -170,15 +170,21 @@ impl Catalog {
         }
         check_root()?;
         let mut ignored = Vec::new();
-        for absent in previous.into_keys() {
+        // A reader can miss any number of scans. Keep published names so a later
+        // ignore rule still protects copies on readers that were offline.
+        for (absent, (stamp, _)) in previous {
             let path = Path::new(&absent);
             if path
                 .ancestors()
+                .take_while(|p| !p.as_os_str().is_empty())
                 .any(|p| rules.matched(p, p != path).is_ignore())
             {
                 ignored.push(absent);
-            } else {
-                tx.execute("DELETE FROM digests WHERE path = ?1", [absent])?;
+            } else if !stamp.is_empty() {
+                tx.execute(
+                    "UPDATE digests SET stamp = '', sha256 = '' WHERE path = ?1",
+                    [absent],
+                )?;
             }
         }
         tx.commit()?;
@@ -351,6 +357,36 @@ mod tests {
         assert!(next.files.is_empty());
         assert_eq!(next.ignored, [".stversions/old.epub"]);
         assert_eq!(catalog.scan()?.0.ignored, next.ignored);
+        Ok(())
+    }
+
+    #[test]
+    fn ignore_rules_cover_names_absent_during_an_intermediate_scan() -> Result<()> {
+        let dir = tempdir()?;
+        let path = dir.path().join("book.epub");
+        fs::write(&path, b"book")?;
+        let mut catalog = Catalog::open(dir.path(), Connection::open_in_memory()?)?;
+        let digest = catalog.scan()?.0.files.pop().unwrap().sha256;
+        fs::remove_file(&path)?;
+        assert!(catalog.scan()?.0.ignored.is_empty());
+        assert!(catalog.open_blob(&digest)?.is_none());
+        fs::write(dir.path().join(".synancignore"), "*.epub\n")?;
+        fs::write(&path, b"new edition")?;
+        assert_eq!(catalog.scan()?.0.ignored, ["book.epub"]);
+        assert!(catalog.open_blob(&digest)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn removed_root_book_is_still_managed_with_an_allowlist() -> Result<()> {
+        let dir = tempdir()?;
+        let path = dir.path().join("book.epub");
+        fs::write(&path, b"book")?;
+        fs::write(dir.path().join(".synancignore"), "*\n!*.epub\n")?;
+        let mut catalog = Catalog::open(dir.path(), Connection::open_in_memory()?)?;
+        assert_eq!(catalog.scan()?.0.files.len(), 1);
+        fs::remove_file(path)?;
+        assert!(catalog.scan()?.0.ignored.is_empty());
         Ok(())
     }
 }
