@@ -47,33 +47,47 @@ pub struct Catalog {
 }
 
 impl Catalog {
-    pub fn open(root: &Path, db: Connection) -> Result<Self> {
+    pub fn open(root: &Path, mut db: Connection) -> Result<Self> {
         let root = root.canonicalize().context("opening library directory")?;
         let directory = File::open(&root)?;
         let metadata = directory.metadata()?;
         ensure!(metadata.is_dir(), "library must be a directory");
-        db.execute_batch(
+        let tx = db.transaction()?;
+        tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS library (
                 slot INTEGER PRIMARY KEY CHECK (slot = 1),
-                id TEXT NOT NULL, root BLOB NOT NULL, inode TEXT NOT NULL
+                id TEXT NOT NULL, root BLOB NOT NULL, inode TEXT NOT NULL, device TEXT
             );
             CREATE TABLE IF NOT EXISTS digests (
                 path TEXT PRIMARY KEY, stamp TEXT NOT NULL, sha256 TEXT NOT NULL
             ) WITHOUT ROWID;",
         )?;
+        if !tx
+            .prepare("SELECT * FROM library")?
+            .column_names()
+            .contains(&"device")
+        {
+            tx.execute("ALTER TABLE library ADD COLUMN device TEXT", [])?;
+        }
         let root_bytes = root.as_os_str().as_encoded_bytes();
         let inode = metadata.ino().to_string();
-        db.execute(
-            "INSERT OR IGNORE INTO library VALUES (1, lower(hex(randomblob(16))), ?1, ?2)",
-            params![root_bytes, inode],
+        let device = metadata.dev().to_string();
+        tx.execute(
+            "INSERT OR IGNORE INTO library VALUES (1, lower(hex(randomblob(16))), ?1, ?2, ?3)",
+            params![root_bytes, inode, device],
         )?;
-        let library = db
+        tx.execute(
+            "UPDATE library SET device = ?3 WHERE root = ?1 AND inode = ?2 AND device IS NULL",
+            params![root_bytes, inode, device],
+        )?;
+        let library = tx
             .query_row(
-                "SELECT id FROM library WHERE root = ?1 AND inode = ?2",
-                params![root_bytes, inode],
+                "SELECT id FROM library WHERE root = ?1 AND inode = ?2 AND device = ?3",
+                params![root_bytes, inode, device],
                 |row| row.get(0),
             )
             .context("catalog belongs to a different library directory")?;
+        tx.commit()?;
         Ok(Self {
             root,
             directory,
@@ -337,6 +351,46 @@ mod tests {
         fs::create_dir(&root)?;
         assert!(catalog.scan().is_err());
         assert!(Catalog::open(&root, Connection::open(db)?).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn restarting_on_a_different_volume_rejects_a_reused_root_inode() -> Result<()> {
+        let dir = tempdir()?;
+        let root = dir.path().join("Books");
+        fs::create_dir(&root)?;
+        let db = dir.path().join("catalog.sqlite");
+        let catalog = Catalog::open(&root, Connection::open(&db)?)?;
+        let other_device = root.metadata()?.dev() ^ 1;
+        catalog
+            .db
+            .execute("UPDATE library SET device = ?1", [other_device.to_string()])?;
+        drop(catalog);
+        assert!(Catalog::open(&root, Connection::open(&db)?).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn opening_an_older_catalog_preserves_the_library_id() -> Result<()> {
+        let dir = tempdir()?;
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE library (slot INTEGER PRIMARY KEY, id TEXT, root BLOB, inode TEXT);",
+        )?;
+        let root = dir.path().canonicalize()?;
+        db.execute(
+            "INSERT INTO library VALUES (1, 'original', ?1, ?2)",
+            params![
+                root.as_os_str().as_encoded_bytes(),
+                root.metadata()?.ino().to_string()
+            ],
+        )?;
+        let catalog = Catalog::open(&root, db)?;
+        assert_eq!(catalog.library, "original");
+        let device: String = catalog
+            .db
+            .query_row("SELECT device FROM library", [], |row| row.get(0))?;
+        assert_eq!(device, root.metadata()?.dev().to_string());
         Ok(())
     }
 
