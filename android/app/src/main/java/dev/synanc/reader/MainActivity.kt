@@ -186,8 +186,8 @@ class MainActivity : Activity() {
                     for (part in parts) root = directory(root, part)
                     var lastUpdate = 0L
                     val counts = Index(applicationContext).use { index ->
-                        val (stage, records) = index.bind(root, manifest.library)
-                        synchronize(root, stage, records, manifest, verifyAll, remote::blob, checkRunning) { path ->
+                        val destination = index.bind(root, manifest.library)
+                        destination.synchronize(manifest, verifyAll, remote::blob, checkRunning) { path ->
                             val now = SystemClock.elapsedRealtime()
                             if (now - lastUpdate >= 350) {
                                 lastUpdate = now

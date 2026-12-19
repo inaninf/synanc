@@ -26,6 +26,7 @@ class SyncTest {
     private val records = MemoryRecords()
     private val root: Path by lazy { temp.newFolder("Books").toPath() }
     private val stage: Path by lazy { Files.createTempDirectory(root, ".synanc-") }
+    private val destination by lazy { Destination(root, stage, records) }
 
     @Test fun adoptionReplacementRemovalAndIgnore() {
         val old = book("Shelf/book.epub", "old".toByteArray())
@@ -36,7 +37,7 @@ class SyncTest {
         root.resolve(note.path).toFile().writeText("note")
         root.resolve("reader.sdr").toFile().writeText("annotations")
         fun run(books: List<Book>, ignored: Set<String> = emptySet()): Counts =
-            synchronize(root, stage, records, Manifest("lib", books, ignored), false, {
+            destination.synchronize(Manifest("lib", books, ignored), false, {
                 check(it == changed)
                 "replacement".byteInputStream()
             }, {}, {})
@@ -61,23 +62,23 @@ class SyncTest {
         val next = book(old.path, "new!".toByteArray())
         val manifest = Manifest("lib", listOf(next), emptySet())
         assertThrows(IOException::class.java) {
-            synchronize(root, stage, records, manifest, false, { throw IOException("disconnected") }, {}, {})
+            destination.synchronize(manifest, false, { throw IOException("disconnected") }, {}, {})
         }
         assertThrows(IllegalStateException::class.java) {
-            synchronize(root, stage, records, manifest, false, { "junk".byteInputStream() }, {}, {})
+            destination.synchronize(manifest, false, { "junk".byteInputStream() }, {}, {})
         }
         assertEquals("old", root.resolve(old.path).toFile().readText())
         assertTrue(Files.exists(root.resolve(removed.path)))
         assertEquals(old.sha256, records.entries()[old.path])
         assertFalse(Files.exists(stage.resolve("partial")))
-        val retry = synchronize(root, stage, records, manifest, false, { "new!".byteInputStream() }, {}, {})
+        val retry = destination.synchronize(manifest, false, { "new!".byteInputStream() }, {}, {})
         assertEquals(Counts(downloaded = 1, removed = 1), retry)
     }
 
     @Test fun explicitVerificationRestoresAMissingManagedBook() {
         val item = book("book.epub", "copy".toByteArray())
         records.record(item)
-        val result = synchronize(root, stage, records, Manifest("lib", listOf(item), emptySet()),
+        val result = destination.synchronize(Manifest("lib", listOf(item), emptySet()),
             true, { "copy".byteInputStream() }, {}, {})
         assertEquals(1, result.downloaded)
         assertEquals("copy", root.resolve(item.path).toFile().readText())
@@ -95,13 +96,13 @@ class SyncTest {
             Files.write(path, "one".toByteArray())
             records.record(original)
             assertThrows(IOException::class.java) {
-                synchronize(root, stage, interrupted, Manifest("lib", next, emptySet()),
+                Destination(root, stage, interrupted).synchronize(Manifest("lib", next, emptySet()),
                     false, { "two".byteInputStream() }, {}, {})
             }
             if (next.isEmpty()) assertFalse(Files.exists(path))
             else assertEquals("two", path.toFile().readText())
 
-            synchronize(root, stage, records, Manifest("lib", listOf(original), emptySet()),
+            destination.synchronize(Manifest("lib", listOf(original), emptySet()),
                 false, { "one".byteInputStream() }, {}, {})
             assertEquals("one", path.toFile().readText())
         }
@@ -113,7 +114,7 @@ class SyncTest {
         root.resolve(old.path).toFile().writeBytes(bytes)
         records.record(old)
         val renamed = book("Shelf/renamed.epub", bytes)
-        val counts = synchronize(root, stage, records, Manifest("lib", listOf(renamed), emptySet()),
+        val counts = destination.synchronize(Manifest("lib", listOf(renamed), emptySet()),
             false, { bytes.inputStream() }, {}, {})
         assertEquals(1, counts.removed)
         assertFalse(Files.exists(root.resolve(old.path)))
@@ -126,7 +127,7 @@ class SyncTest {
         records.record(old)
         val entries = listOf(book("A", byteArrayOf()), book("A/B", byteArrayOf()))
         assertThrows(IllegalArgumentException::class.java) {
-            synchronize(root, stage, records, Manifest("lib", entries, emptySet()), false,
+            destination.synchronize(Manifest("lib", entries, emptySet()), false,
                 { error("unexpected transfer") }, {}, {})
         }
         assertTrue(Files.exists(root.resolve(old.path)))
@@ -136,7 +137,7 @@ class SyncTest {
         val author = Files.createDirectory(root.resolve("Jose\u0301"))
         author.resolve("Cafe\u0301.epub").toFile().writeText("existing")
         val item = book("Jos\u00e9/Caf\u00e9.epub", "existing".toByteArray())
-        val result = synchronize(root, stage, records, Manifest("lib", listOf(item), emptySet()),
+        val result = destination.synchronize(Manifest("lib", listOf(item), emptySet()),
             false, { error("unexpected download") }, {}, {})
         assertEquals(1, result.adopted)
     }
@@ -147,7 +148,7 @@ class SyncTest {
         val twin = root.resolve(item.path).toFile()
         original.writeText("existing")
         assumeFalse(twin.exists())
-        fun sync(books: List<Book>) = synchronize(root, stage, records,
+        fun sync(books: List<Book>) = destination.synchronize(
             Manifest("lib", books, emptySet()), false, { error("unexpected download") }, {}, {})
 
         assertEquals(1, sync(listOf(item)).adopted)

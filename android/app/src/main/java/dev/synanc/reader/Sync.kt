@@ -141,10 +141,9 @@ private fun matches(
     return total == book.size && hex(digest.digest()) == book.sha256
 }
 
-internal fun synchronize(
-    root: Path,
-    stage: Path,
-    records: Records,
+internal class Destination(val root: Path, val stage: Path, val records: Records)
+
+internal fun Destination.synchronize(
     manifest: Manifest,
     verifyAll: Boolean,
     openBlob: (Book) -> InputStream,

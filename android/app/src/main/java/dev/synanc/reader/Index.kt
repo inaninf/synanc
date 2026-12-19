@@ -21,7 +21,7 @@ internal class Index(context: Context) : SQLiteOpenHelper(context, "index.sqlite
         error("Unknown index version $oldVersion")
     }
 
-    fun bind(root: Path, library: String): Pair<Path, Records> {
+    fun bind(root: Path, library: String): Destination {
         val key = root.toString()
         val db = writableDatabase
         db.beginTransaction()
@@ -49,7 +49,7 @@ internal class Index(context: Context) : SQLiteOpenHelper(context, "index.sqlite
         } finally {
             db.endTransaction()
         }
-        return stage to object : Records {
+        val records = object : Records {
             override fun entries(): Map<String, String> {
                 val rows = HashMap<String, String>()
                 db.rawQuery("SELECT path, sha256 FROM books WHERE root = ?", arrayOf(key)).use {
@@ -75,5 +75,6 @@ internal class Index(context: Context) : SQLiteOpenHelper(context, "index.sqlite
                 db.delete("books", "root = ? AND path = ?", arrayOf(key, path))
             }
         }
+        return Destination(root, stage, records)
     }
 }

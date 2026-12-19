@@ -56,7 +56,7 @@ class ServerTest {
         val reader = temp.newFolder("reader").toPath()
         val state = temp.newFolder("state").toPath()
         val stage = Files.createTempDirectory(reader, ".synanc-")
-        val records = MemoryRecords()
+        val destination = Destination(reader, stage, MemoryRecords())
         for (d in 0 until 50) {
             val src = Files.createDirectory(library.resolve("Author $d"))
             val dst = Files.createDirectory(reader.resolve("Author $d"))
@@ -78,7 +78,7 @@ class ServerTest {
             val denied = assertThrows(IOException::class.java) { server.remote(wrongByte(32)).manifest() }
             assertTrue(denied.message!!.contains("401"))
             val first = server.remote().manifest()
-            val adopted = synchronize(reader, stage, records, first, false, { error("unexpected download") }, {}, {})
+            val adopted = destination.synchronize(first, false, { error("unexpected download") }, {}, {})
             assertEquals(5000, adopted.adopted)
             server.pairing
         }
@@ -90,7 +90,7 @@ class ServerTest {
             var requests = 0
             val elapsed = measureNanoTime {
                 val manifest = remote.manifest()
-                val added = synchronize(reader, stage, records, manifest, false, {
+                val added = destination.synchronize(manifest, false, {
                     requests++
                     remote.blob(it)
                 }, {}, {})
@@ -101,7 +101,7 @@ class ServerTest {
             val scan = server.scanLog()
             assertTrue(scan, scan.contains("hashed 1 (1048576 bytes)"))
             println("5000 existing books + one 1 MiB addition: ${elapsed / 1_000_000} ms; $scan")
-            val again = synchronize(reader, stage, records, remote.manifest(), false,
+            val again = destination.synchronize(remote.manifest(), false,
                 { error("unexpected download") }, {}, {})
             assertEquals(Counts(), again)
         }
