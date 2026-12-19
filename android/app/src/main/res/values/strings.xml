@@ -1,0 +1,18 @@
+<resources>
+    <string name="app_name">synanc</string>
+    <string name="address">Laptop address and port</string>
+    <string name="pairing">Pairing code</string>
+    <string name="volume">Storage volume</string>
+    <string name="select_volume">Select a storage volume</string>
+    <string name="missing_volume">Storage volume unavailable. Select a volume before syncing.</string>
+    <string name="folder">Book folder on this volume</string>
+    <string name="recheck">Recheck previously synced files</string>
+    <string name="permission">Allow file access</string>
+    <string name="permission_reason">Give synanc all-files access to sync the selected folder.</string>
+    <string name="sync">Sync</string>
+    <string name="cancel">Cancel</string>
+    <string name="stopping">Stopping</string>
+    <string name="loading">Reading the laptop library</string>
+    <string name="progress">File %1$d of %2$d\n%3$s</string>
+    <string name="result">Downloaded %1$d, adopted %2$d, removed %3$d in %4$.1f s</string>
+</resources>

@@ -141,6 +141,8 @@ private fun matches(
     return total == book.size && hex(digest.digest()) == book.sha256
 }
 
+internal data class Progress(val position: Int, val path: String)
+
 internal class Destination(val root: Path, val stage: Path, val records: Records)
 
 internal fun Destination.synchronize(
@@ -148,7 +150,7 @@ internal fun Destination.synchronize(
     verifyAll: Boolean,
     openBlob: (Book) -> InputStream,
     checkRunning: () -> Unit,
-    progress: (String) -> Unit,
+    progress: (Progress) -> Unit,
 ): Counts {
     val upperStage = stage.resolveSibling(stage.fileName.toString().uppercase(Locale.ROOT))
     val foldCase = Files.exists(upperStage, NOFOLLOW_LINKS) && Files.isSameFile(upperStage, stage)
@@ -159,11 +161,11 @@ internal fun Destination.synchronize(
     val buffer = ByteArray(128 * 1024)
     val partial = stage.resolve("partial")
     Files.deleteIfExists(partial)
-    for (book in manifest.files) {
+    for ((index, book) in manifest.files.withIndex()) {
         checkRunning()
         val old = previous.remove(book.path)
         if (!verifyAll && old == book.sha256) continue
-        progress(book.path)
+        progress(Progress(index + 1, book.path))
         val target = destination(root, book.path, true)
         val attrs = attributes(target)
         if (attrs != null) {

@@ -6,6 +6,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
@@ -82,6 +83,29 @@ class SyncTest {
             true, { "copy".byteInputStream() }, {}, {})
         assertEquals(1, result.downloaded)
         assertEquals("copy", root.resolve(item.path).toFile().readText())
+    }
+
+    @Test fun cancellingAnAdditionReportsItsPositionAndSkipsPendingRemovals() {
+        val unchanged = book("first.epub", byteArrayOf())
+        val added = book("second.epub", "new".toByteArray())
+        val removed = book("third.epub", "old".toByteArray())
+        records.record(unchanged)
+        records.record(removed)
+        Files.createFile(root.resolve(unchanged.path))
+        root.resolve(removed.path).toFile().writeText("old")
+        val progress = mutableListOf<Progress>()
+        var cancelled = false
+        assertThrows(InterruptedIOException::class.java) {
+            destination.synchronize(Manifest("lib", listOf(unchanged, added), emptySet()), false, {
+                cancelled = true
+                "new".byteInputStream()
+            }, { if (cancelled) throw InterruptedIOException() }, { progress.add(it) })
+        }
+        assertEquals(listOf(Progress(2, added.path)), progress)
+        assertFalse(Files.exists(stage.resolve("partial")))
+        assertFalse(Files.exists(root.resolve(added.path)))
+        assertEquals("old", root.resolve(removed.path).toFile().readText())
+        assertEquals(removed.sha256, records.entries()[removed.path])
     }
 
     @Test fun retryAfterIndexFailureDoesNotTrustThePreviousEdition() {
