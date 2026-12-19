@@ -56,37 +56,48 @@ impl Catalog {
         tx.execute_batch(
             "CREATE TABLE IF NOT EXISTS library (
                 slot INTEGER PRIMARY KEY CHECK (slot = 1),
-                id TEXT NOT NULL, root BLOB NOT NULL, inode TEXT NOT NULL, device TEXT
+                id TEXT NOT NULL, root BLOB NOT NULL, inode TEXT NOT NULL, device TEXT, created TEXT
             );
             CREATE TABLE IF NOT EXISTS digests (
                 path TEXT PRIMARY KEY, stamp TEXT NOT NULL, sha256 TEXT NOT NULL
             ) WITHOUT ROWID;",
         )?;
-        if !tx
-            .prepare("SELECT * FROM library")?
-            .column_names()
-            .contains(&"device")
-        {
-            tx.execute("ALTER TABLE library ADD COLUMN device TEXT", [])?;
+        for column in ["device", "created"] {
+            if !tx
+                .prepare("SELECT * FROM library")?
+                .column_names()
+                .contains(&column)
+            {
+                tx.execute(&format!("ALTER TABLE library ADD COLUMN {column} TEXT"), [])?;
+            }
         }
         let root_bytes = root.as_os_str().as_encoded_bytes();
         let inode = metadata.ino().to_string();
         let device = metadata.dev().to_string();
+        // A newly created directory can immediately reuse the old inode.
+        let created = metadata
+            .created()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|time| time.as_nanos().to_string());
+        let identity = params![root_bytes, inode, device, created];
         tx.execute(
-            "INSERT OR IGNORE INTO library VALUES (1, lower(hex(randomblob(16))), ?1, ?2, ?3)",
-            params![root_bytes, inode, device],
-        )?;
-        tx.execute(
-            "UPDATE library SET device = ?3 WHERE root = ?1 AND inode = ?2 AND device IS NULL",
-            params![root_bytes, inode, device],
+            "INSERT OR IGNORE INTO library VALUES (1, lower(hex(randomblob(16))), ?1, ?2, ?3, ?4)",
+            identity,
         )?;
         let library = tx
             .query_row(
-                "SELECT id FROM library WHERE root = ?1 AND inode = ?2 AND device = ?3",
-                params![root_bytes, inode, device],
+                "SELECT id FROM library WHERE root = ?1 AND inode = ?2
+                    AND (device IS NULL OR device = ?3) AND (created IS NULL OR created = ?4)",
+                identity,
                 |row| row.get(0),
             )
             .context("catalog belongs to a different library directory")?;
+        tx.execute(
+            "UPDATE library SET device = ?1, created = ?2
+                WHERE device IS NULL OR (created IS NULL AND ?2 IS NOT NULL)",
+            params![device, created],
+        )?;
         tx.commit()?;
         Ok(Self {
             root,
@@ -371,6 +382,19 @@ mod tests {
     }
 
     #[test]
+    fn restarting_with_a_reused_inode_checks_the_directory_creation_time() -> Result<()> {
+        let dir = tempdir()?;
+        let root = dir.path().join("Books");
+        fs::create_dir(&root)?;
+        let db = dir.path().join("catalog.sqlite");
+        let catalog = Catalog::open(&root, Connection::open(&db)?)?;
+        catalog.db.execute("UPDATE library SET created = '1'", [])?;
+        drop(catalog);
+        assert!(Catalog::open(&root, Connection::open(&db)?).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn opening_an_older_catalog_preserves_the_library_id() -> Result<()> {
         let dir = tempdir()?;
         let db = Connection::open_in_memory()?;
@@ -387,10 +411,14 @@ mod tests {
         )?;
         let catalog = Catalog::open(&root, db)?;
         assert_eq!(catalog.library, "original");
-        let device: String = catalog
-            .db
-            .query_row("SELECT device FROM library", [], |row| row.get(0))?;
+        let (device, created): (String, Option<String>) =
+            catalog
+                .db
+                .query_row("SELECT device, created FROM library", [], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?;
         assert_eq!(device, root.metadata()?.dev().to_string());
+        assert_eq!(created.is_some(), root.metadata()?.created().is_ok());
         Ok(())
     }
 
