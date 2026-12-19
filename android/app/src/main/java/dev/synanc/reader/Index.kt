@@ -58,6 +58,10 @@ internal class Index(context: Context) : SQLiteOpenHelper(context, "index.sqlite
                 return rows
             }
 
+            override fun invalidate(path: String) {
+                db.execSQL("UPDATE books SET sha256 = '' WHERE root = ? AND path = ?", arrayOf(key, path))
+            }
+
             override fun record(book: Book) {
                 val values = ContentValues().apply {
                     put("root", key)

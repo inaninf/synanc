@@ -20,6 +20,7 @@ internal data class Manifest(val library: String, val files: List<Book>, val ign
 
 internal interface Records {
     fun entries(): Map<String, String>
+    fun invalidate(path: String)
     fun record(book: Book)
     fun forget(path: String)
 }
@@ -181,6 +182,8 @@ internal fun synchronize(
             }
             check(verified) { "Downloaded content did not match ${book.path}. Run sync again." }
             checkRunning()
+            // A crash after the rename must not leave the old digest trusted.
+            if (old != null) records.invalidate(book.path)
             Files.move(partial, target, ATOMIC_MOVE, REPLACE_EXISTING)
             records.record(book)
             counts.downloaded++
@@ -197,6 +200,7 @@ internal fun synchronize(
                 require(attrs.isRegularFile) { "Managed path is no longer a file: $target" }
                 val renamed = desired[key(path)]
                 if (renamed == null || !Files.isSameFile(target, destination(root, renamed, false))) {
+                    records.invalidate(path)
                     Files.delete(target)
                     counts.removed++
                 }

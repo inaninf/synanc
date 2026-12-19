@@ -12,6 +12,7 @@ import java.security.MessageDigest
 internal class MemoryRecords : Records {
     private val files = HashMap<String, String>()
     override fun entries(): Map<String, String> = files.toMap()
+    override fun invalidate(path: String) { files[path] = "" }
     override fun record(book: Book) { files[book.path] = book.sha256 }
     override fun forget(path: String) { files.remove(path) }
 }
@@ -79,6 +80,30 @@ class SyncTest {
             true, { "copy".byteInputStream() }, {}, {})
         assertEquals(1, result.downloaded)
         assertEquals("copy", root.resolve(item.path).toFile().readText())
+    }
+
+    @Test fun retryAfterIndexFailureDoesNotTrustThePreviousEdition() {
+        val original = book("book.epub", "one".toByteArray())
+        val updated = book(original.path, "two".toByteArray())
+        val path = root.resolve(original.path)
+        val interrupted = object : Records by records {
+            override fun record(book: Book): Unit = throw IOException("index unavailable")
+            override fun forget(path: String): Unit = throw IOException("index unavailable")
+        }
+        for (next in listOf(listOf(updated), emptyList())) {
+            Files.write(path, "one".toByteArray())
+            records.record(original)
+            assertThrows(IOException::class.java) {
+                synchronize(root, stage, interrupted, Manifest("lib", next, emptySet()),
+                    false, { "two".byteInputStream() }, {}, {})
+            }
+            if (next.isEmpty()) assertFalse(Files.exists(path))
+            else assertEquals("two", path.toFile().readText())
+
+            synchronize(root, stage, records, Manifest("lib", listOf(original), emptySet()),
+                false, { "one".byteInputStream() }, {}, {})
+            assertEquals("one", path.toFile().readText())
+        }
     }
 
     @Test fun movingALaptopBookInstallsTheNewPathAndRemovesTheOldOne() {
