@@ -5,6 +5,7 @@ import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.URI
+import java.net.URISyntaxException
 import java.net.URL
 import java.net.URLConnection
 import java.security.MessageDigest
@@ -40,13 +41,22 @@ internal class Remote(address: String, code: String, private val connect: (URL) 
     private val tls: SSLContext
 
     init {
-        val uri = URI(if ("://" in address) address else "https://$address")
+        val addressHelp = "Enter the laptop's HTTPS address and port, for example 192.168.1.10:8787"
+        val uri = try {
+            URI(if ("://" in address) address else "https://$address")
+        } catch (_: URISyntaxException) {
+            throw IllegalArgumentException(addressHelp)
+        }
         require(uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.userInfo == null &&
             uri.query == null && uri.fragment == null && (uri.path.isEmpty() || uri.path == "/") &&
-            (uri.port == -1 || uri.port in 1..65535)) { "Enter the laptop's HTTPS address and port" }
+            (uri.port == -1 || uri.port in 1..65535)) { addressHelp }
         origin = uri
-        val key = Base64.getUrlDecoder().decode(code.trim())
-        require(key.size == 48) { "Enter the pairing code printed by the laptop" }
+        val key = try {
+            Base64.getUrlDecoder().decode(code.trim())
+        } catch (_: IllegalArgumentException) {
+            null
+        }
+        require(key != null && key.size == 48) { "Enter the 64-character pairing code printed by the laptop" }
         trust = PinnedTrust(key.copyOfRange(0, 32))
         auth = "Bearer " + Base64.getUrlEncoder().withoutPadding().encodeToString(key.copyOfRange(32, 48))
         tls = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }

@@ -48,6 +48,20 @@ private class Server(exe: String, library: Path, state: Path) : Closeable {
 class ServerTest {
     @get:Rule val temp = TemporaryFolder()
 
+    @Test fun malformedSetupNamesTheFieldToFix() {
+        fun problem(address: String, code: String) =
+            assertThrows(IllegalArgumentException::class.java) {
+                Remote(address, code) { error("unexpected connection") }
+            }.message!!
+
+        for (address in listOf("", "invalid address", "http://laptop:8787")) {
+            assertTrue(problem(address, "").contains("HTTPS address"))
+        }
+        for (code in listOf("", "a".repeat(61), "a".repeat(63), "!".repeat(64))) {
+            assertTrue(problem("laptop:8787", code).contains("64-character pairing code"))
+        }
+    }
+
     @Test(timeout = 120_000) fun pairedReaderAdoptsThenPullsOneAdditionAfterServerRestart() {
         val configured = System.getenv("SYNANC_TEST_SERVER")
         assumeNotNull(configured)
