@@ -1,6 +1,7 @@
 package dev.synanc.reader
 
 import org.junit.Assert.*
+import org.junit.Assume.assumeFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -138,5 +139,21 @@ class SyncTest {
         val result = synchronize(root, stage, records, Manifest("lib", listOf(item), emptySet()),
             false, { error("unexpected download") }, {}, {})
         assertEquals(1, result.adopted)
+    }
+
+    @Test fun removingAnAdoptedMacNameCannotDeleteAReaderOnlyTwin() {
+        val item = book("Caf\u00e9.epub", "existing".toByteArray())
+        val original = root.resolve("Cafe\u0301.epub").toFile()
+        val twin = root.resolve(item.path).toFile()
+        original.writeText("existing")
+        assumeFalse(twin.exists())
+        fun sync(books: List<Book>) = synchronize(root, stage, records,
+            Manifest("lib", books, emptySet()), false, { error("unexpected download") }, {}, {})
+
+        assertEquals(1, sync(listOf(item)).adopted)
+        twin.writeText("reader only")
+        assertThrows(IllegalArgumentException::class.java) { sync(emptyList()) }
+        assertEquals("reader only", twin.readText())
+        assertEquals("existing", original.readText())
     }
 }

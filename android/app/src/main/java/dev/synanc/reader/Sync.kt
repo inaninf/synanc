@@ -47,9 +47,14 @@ private fun childPath(parent: Path, name: String): Path {
     val child = parent.resolve(name)
     if (name.any { it.code >= 128 }) {
         val decomposed = Normalizer.normalize(name, Normalizer.Form.NFD)
-        if (decomposed != name && !Files.exists(child, NOFOLLOW_LINKS)) {
+        if (decomposed != name) {
             val alternate = parent.resolve(decomposed)
-            if (Files.exists(alternate, NOFOLLOW_LINKS)) return alternate
+            if (attributes(alternate) != null) {
+                if (attributes(child) == null) return alternate
+                require(Files.isSameFile(child, alternate)) {
+                    "Two different files have the same normalized name: $child"
+                }
+            }
         }
     }
     return child
