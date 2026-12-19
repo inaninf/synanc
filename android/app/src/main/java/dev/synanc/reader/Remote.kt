@@ -1,7 +1,6 @@
 package dev.synanc.reader
 
 import org.json.JSONObject
-import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.URI
@@ -15,6 +14,7 @@ import java.util.Base64
 import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.X509TrustManager
 
 internal class PinnedTrust(private val pin: ByteArray) : X509TrustManager {
@@ -36,9 +36,9 @@ internal class PinnedTrust(private val pin: ByteArray) : X509TrustManager {
 
 internal class Remote(address: String, code: String, private val connect: (URL) -> URLConnection) {
     private val origin: URI
-    private val trust: PinnedTrust
     private val auth: String
-    private val tls: SSLContext
+    private val socketFactory: SSLSocketFactory
+    private val hostnameVerifier: HostnameVerifier
 
     init {
         val addressHelp = "Enter the laptop's HTTPS address and port, for example 192.168.1.10:8787"
@@ -57,19 +57,21 @@ internal class Remote(address: String, code: String, private val connect: (URL) 
             null
         }
         require(key != null && key.size == 48) { "Enter the 64-character pairing code printed by the laptop" }
-        trust = PinnedTrust(key.copyOfRange(0, 32))
+        val trust = PinnedTrust(key.copyOfRange(0, 32))
         auth = "Bearer " + Base64.getUrlEncoder().withoutPadding().encodeToString(key.copyOfRange(32, 48))
-        tls = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }
+        // HTTPS pools connections by socket factory. Keep one per paired sync.
+        socketFactory = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }.socketFactory
+        hostnameVerifier = HostnameVerifier { _, session ->
+            val cert = session.peerCertificates.firstOrNull() as? X509Certificate
+            cert != null && trust.matches(cert)
+        }
     }
 
     private fun open(path: String): InputStream {
         val conn = connect(origin.resolve(path).toURL()) as HttpsURLConnection
         try {
-            conn.sslSocketFactory = tls.socketFactory
-            conn.hostnameVerifier = HostnameVerifier { _, session ->
-                val cert = session.peerCertificates.firstOrNull() as? X509Certificate
-                cert != null && trust.matches(cert)
-            }
+            conn.sslSocketFactory = socketFactory
+            conn.hostnameVerifier = hostnameVerifier
             conn.instanceFollowRedirects = false
             conn.useCaches = false
             conn.connectTimeout = 10_000
@@ -78,11 +80,7 @@ internal class Remote(address: String, code: String, private val connect: (URL) 
             conn.setRequestProperty("Accept-Encoding", "identity")
             val status = conn.responseCode
             if (status != 200) throw IOException("Laptop returned HTTP $status for ${path.substringBeforeLast('/')}")
-            return object : FilterInputStream(conn.inputStream) {
-                override fun close() {
-                    try { super.close() } finally { conn.disconnect() }
-                }
-            }
+            return conn.inputStream
         } catch (e: Exception) {
             conn.disconnect()
             throw e

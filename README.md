@@ -80,7 +80,8 @@ can be moved safely.
 ## Test
 
 Run `cargo test --locked` for the server. The following also exercises the Kotlin sync engine
-against the Rust server over loopback, including a 5,000-file adoption and a one-book addition.
+against the Rust server over loopback. It covers a 5,000-file adoption, a one-book addition,
+and an interrupted 1,000-file update with nested additions, moves, edits and removals.
 
 ```sh
 cargo build --release --locked

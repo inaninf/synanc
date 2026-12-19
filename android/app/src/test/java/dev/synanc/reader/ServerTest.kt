@@ -48,6 +48,18 @@ private class Server(exe: String, library: Path, state: Path) : Closeable {
 class ServerTest {
     @get:Rule val temp = TemporaryFolder()
 
+    private fun populate(library: Path, reader: Path) {
+        for (d in 0 until 50) {
+            val src = Files.createDirectory(library.resolve("Author $d"))
+            val dst = Files.createDirectory(reader.resolve("Author $d"))
+            for (i in 0 until 100) {
+                val data = "book $d-$i".padEnd(4096, '.')
+                src.resolve("Title $i.epub").toFile().writeText(data)
+                dst.resolve("Title $i.epub").toFile().writeText(data)
+            }
+        }
+    }
+
     @Test fun malformedSetupNamesTheFieldToFix() {
         fun problem(address: String, code: String) =
             assertThrows(IllegalArgumentException::class.java) {
@@ -71,15 +83,7 @@ class ServerTest {
         val state = temp.newFolder("state").toPath()
         val stage = Files.createTempDirectory(reader, ".synanc-")
         val destination = Destination(reader, stage, MemoryRecords())
-        for (d in 0 until 50) {
-            val src = Files.createDirectory(library.resolve("Author $d"))
-            val dst = Files.createDirectory(reader.resolve("Author $d"))
-            for (i in 0 until 100) {
-                val data = "book $d-$i".padEnd(4096, '.')
-                src.resolve("Title $i.epub").toFile().writeText(data)
-                dst.resolve("Title $i.epub").toFile().writeText(data)
-            }
-        }
+        populate(library, reader)
         val code = Server(exe, library, state).use { server ->
             assertEquals(401, server.statusWithoutToken("/v1/manifest"))
             assertEquals(401, server.statusWithoutToken("/v1/blobs/unknown"))
@@ -88,10 +92,10 @@ class ServerTest {
                 key[index] = key[index].inc()
                 return Base64.getUrlEncoder().withoutPadding().encodeToString(key)
             }
+            val first = server.remote().manifest()
             assertThrows(SSLException::class.java) { server.remote(wrongByte(0)).manifest() }
             val denied = assertThrows(IOException::class.java) { server.remote(wrongByte(32)).manifest() }
             assertTrue(denied.message!!.contains("401"))
-            val first = server.remote().manifest()
             val adopted = destination.synchronize(first, false, { error("unexpected download") }, {}, {})
             assertEquals(5000, adopted.adopted)
             server.pairing
@@ -119,5 +123,87 @@ class ServerTest {
                 { error("unexpected download") }, {}, {})
             assertEquals(Counts(), again)
         }
+    }
+
+    @Test(timeout = 120_000) fun thousandChangesSurviveAnInterruptedUpdate() {
+        val configured = System.getenv("SYNANC_TEST_SERVER")
+        assumeNotNull(configured)
+        val library = temp.newFolder("source").toPath()
+        val reader = temp.newFolder("reader").toPath()
+        val state = temp.newFolder("state").toPath()
+        val stage = Files.createTempDirectory(reader, ".synanc-")
+        val records = MemoryRecords()
+        val destination = Destination(reader, stage, records)
+        populate(library, reader)
+        val note = "Author 0/Title 1.sdr/notes.txt"
+        Files.createDirectories(reader.resolve(note).parent)
+        reader.resolve(note).toFile().writeText("reader annotation")
+        library.resolve(".synancignore").toFile().writeText("*.tmp\n")
+        Server(requireNotNull(configured), library, state).use { server ->
+            val remote = server.remote()
+            val first = destination.synchronize(remote.manifest(), false, { error("unexpected download") }, {}, {})
+            assertEquals(Counts(adopted = 5000), first)
+
+            // 400 additions, 300 moves or renames, 200 replacements and 100 removals.
+            val additions = Files.createDirectories(library.resolve("Additions/New series"))
+            for (i in 0 until 400) {
+                val folder = Files.createDirectories(additions.resolve("Volume ${i / 10}"))
+                folder.resolve("Book #$i.epub").toFile().writeText("new book $i")
+            }
+            additions.resolve("download.tmp").toFile().writeText("unfinished")
+            Files.move(library.resolve("Author 0"), library.resolve("Collected works"))
+            val moved = Files.createDirectories(library.resolve("Anthologies/Stories"))
+            for (i in 0 until 100) {
+                val name = "Title $i.epub"
+                val old = library.resolve("Author 1/$name")
+                Files.move(old, old.resolveSibling("Retitled $i.epub"))
+                Files.move(library.resolve("Author 2/$name"), moved.resolve(name))
+                library.resolve("Author 3/$name").toFile().writeText("revised $i".padEnd(4096, '.'))
+                library.resolve("Author 4/$name").toFile().writeText("longer edition $i".padEnd(8192, '.'))
+                Files.delete(library.resolve("Author 5/$name"))
+            }
+
+            val batch = remote.manifest()
+            val stale = "Author 4/Title 50.epub"
+            val completed = mutableSetOf<String>()
+            val failure = assertThrows(IOException::class.java) {
+                destination.synchronize(batch, false, { book ->
+                    if (book.path == stale) library.resolve(stale).toFile().writeText("newest edition")
+                    remote.blob(book).also { completed.add(book.path) }
+                }, {}, {})
+            }
+            assertTrue("After ${completed.size} transfers: $failure", failure.message!!.contains("409"))
+            assertTrue(completed.size >= 400)
+            assertEquals("book 4-50".padEnd(4096, '.'), reader.resolve(stale).toFile().readText())
+            assertFalse(Files.exists(stage.resolve("partial")))
+            for (i in 0 until 100) {
+                assertTrue(Files.exists(reader.resolve("Author 5/Title $i.epub")))
+            }
+
+            val retry = Destination(reader, stage, records)
+            val retried = retry.synchronize(remote.manifest(), false, { book ->
+                assertTrue("Repeated download: ${book.path}", completed.add(book.path))
+                remote.blob(book)
+            }, {}, {})
+            assertEquals(900, completed.size)
+            assertEquals(400, retried.removed)
+            println("Mixed update downloaded ${completed.size} books including ${retried.downloaded} on retry")
+            val expected = fileNames(library).filterNot { it == ".synancignore" || it.endsWith(".tmp") }.toSet()
+            assertEquals(5300, expected.size)
+            assertEquals(expected + note, fileNames(reader))
+            assertEquals(expected, records.entries().keys)
+            for (path in expected) {
+                val bytes = Files.readAllBytes(library.resolve(path))
+                assertArrayEquals(path, bytes, Files.readAllBytes(reader.resolve(path)))
+            }
+            assertEquals("reader annotation", reader.resolve(note).toFile().readText())
+            val again = retry.synchronize(remote.manifest(), false, { error("unexpected download") }, {}, {})
+            assertEquals(Counts(), again)
+        }
+    }
+
+    private fun fileNames(root: Path): Set<String> = Files.walk(root).use { paths ->
+        paths.iterator().asSequence().filter { Files.isRegularFile(it) }
+            .map { root.relativize(it).toString() }.toSet()
     }
 }
