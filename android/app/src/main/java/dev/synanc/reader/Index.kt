@@ -7,7 +7,7 @@ import android.database.sqlite.SQLiteOpenHelper
 import java.nio.file.Files
 import java.nio.file.Path
 
-internal class Index(context: Context) : SQLiteOpenHelper(context, "index.sqlite3", null, 1) {
+internal class Index(context: Context) : SQLiteOpenHelper(context, "index.sqlite3", null, 2) {
     init {
         setWriteAheadLoggingEnabled(true)
     }
@@ -15,10 +15,17 @@ internal class Index(context: Context) : SQLiteOpenHelper(context, "index.sqlite
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE folders (root TEXT PRIMARY KEY, library TEXT NOT NULL, stage TEXT NOT NULL)")
         db.execSQL("CREATE TABLE books (root TEXT, path TEXT, sha256 TEXT NOT NULL, PRIMARY KEY (root, path))")
+        createMoves(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        error("Unknown index version $oldVersion")
+        check(oldVersion == 1 && newVersion == 2) { "Unknown index version $oldVersion" }
+        createMoves(db)
+    }
+
+    private fun createMoves(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE moves (root TEXT PRIMARY KEY, source TEXT NOT NULL, " +
+            "target TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL)")
     }
 
     fun bind(root: Path, library: String): Destination {
@@ -40,6 +47,7 @@ internal class Index(context: Context) : SQLiteOpenHelper(context, "index.sqlite
             } else {
                 val created = Files.createTempDirectory(root, ".synanc-")
                 db.delete("books", "root = ?", arrayOf(key))
+                db.delete("moves", "root = ?", arrayOf(key))
                 db.execSQL("INSERT OR REPLACE INTO folders VALUES (?, ?, ?)",
                     arrayOf(key, library, created.fileName.toString()))
                 created
@@ -50,6 +58,24 @@ internal class Index(context: Context) : SQLiteOpenHelper(context, "index.sqlite
             db.endTransaction()
         }
         val records = object : Records {
+            override var pendingMove: PendingMove?
+                get() {
+                    val sql = "SELECT source, target, size, sha256 FROM moves WHERE root = ?"
+                    return db.rawQuery(sql, arrayOf(key)).use {
+                        if (!it.moveToFirst()) return null
+                        PendingMove(it.getString(0), Book(it.getString(1), it.getLong(2), it.getString(3)))
+                    }
+                }
+                set(value) {
+                    if (value == null) {
+                        db.delete("moves", "root = ?", arrayOf(key))
+                    } else {
+                        val book = value.book
+                        db.execSQL("INSERT INTO moves VALUES (?, ?, ?, ?, ?)",
+                            arrayOf(key, value.from, book.path, book.size, book.sha256))
+                    }
+                }
+
             override fun entries(): Map<String, String> {
                 val rows = HashMap<String, String>()
                 db.rawQuery("SELECT path, sha256 FROM books WHERE root = ?", arrayOf(key)).use {

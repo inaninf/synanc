@@ -173,14 +173,18 @@ class MainActivity : Activity() {
                             val now = SystemClock.elapsedRealtime()
                             if (now - lastUpdate >= 1000) {
                                 lastUpdate = now
-                                val message = getString(R.string.progress, progress.position,
-                                    manifest.files.size, progress.path)
+                                val message = if (progress.totalMoves > 0) {
+                                    getString(R.string.moving, progress.position, progress.totalMoves, progress.path)
+                                } else {
+                                    getString(R.string.progress, progress.position, manifest.files.size, progress.path)
+                                }
                                 runOnUiThread { status.text = message }
                             }
                         }
                     }
                     val seconds = (SystemClock.elapsedRealtime() - start) / 1000.0
-                    getString(R.string.result, counts.downloaded, counts.adopted, counts.removed, seconds)
+                    getString(R.string.result, counts.downloaded, counts.adopted, counts.moved,
+                        counts.removed, seconds)
                 } catch (e: Exception) {
                     e.message ?: e.javaClass.simpleName
                 }

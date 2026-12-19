@@ -12,6 +12,7 @@ import java.nio.file.Path
 import java.security.MessageDigest
 
 internal class MemoryRecords : Records {
+    override var pendingMove: PendingMove? = null
     private val files = HashMap<String, String>()
     override fun entries(): Map<String, String> = files.toMap()
     override fun invalidate(path: String) { files[path] = "" }
@@ -139,10 +140,202 @@ class SyncTest {
         records.record(old)
         val renamed = book("Shelf/renamed.epub", bytes)
         val counts = destination.synchronize(Manifest("lib", listOf(renamed), emptySet()),
-            false, { bytes.inputStream() }, {}, {})
-        assertEquals(1, counts.removed)
+            false, { error("unexpected download") }, {}, {})
+        assertEquals(Counts(moved = 1), counts)
         assertFalse(Files.exists(root.resolve(old.path)))
         assertArrayEquals(bytes, Files.readAllBytes(root.resolve(renamed.path)))
+    }
+
+    @Test fun everyTransitionBetweenThreeBookLibrariesMatchesTheLaptop() {
+        val paths = listOf("a.epub", "Shelf/b.epub", "Shelf/Part 2/c.epub")
+        val versions = listOf(null, "one", "two")
+        val libraries = buildList {
+            for (a in versions) for (b in versions) for (c in versions) add(listOf(a, b, c))
+        }
+
+        fun install(versions: List<String?>, context: String) {
+            val contents = paths.zip(versions).toMap()
+            val books = contents.mapNotNull { (path, text) -> text?.let { book(path, it.toByteArray()) } }
+            destination.synchronize(Manifest("lib", books, emptySet()), false, {
+                contents.getValue(it.path)!!.byteInputStream()
+            }, {}, {})
+            for ((path, expected) in contents) {
+                val file = root.resolve(path).toFile()
+                if (expected == null) assertFalse("$context: $path", file.exists())
+                else assertEquals("$context: $path", expected, file.readText())
+            }
+            assertEquals(context, books.associate { it.path to it.sha256 }, records.entries())
+        }
+
+        // Includes swaps, duplicates, moves into a previously occupied path and reused names.
+        for (before in libraries) for (after in libraries) {
+            install(before, "Setting up $before")
+            install(after, "$before to $after")
+        }
+    }
+
+    @Test fun missingChangedAndIgnoredCopiesCannotSupplyAMove() {
+        val cases = listOf("missing", "changed", "ignored")
+        val renamed = cases.map { book("New/$it", it.toByteArray()) }
+        for (path in cases) {
+            records.record(book(path, path.toByteArray()))
+        }
+        root.resolve("changed").toFile().writeText("damaged")
+        root.resolve("ignored").toFile().writeText("ignored")
+        val manifest = Manifest("lib", renamed, setOf("ignored"))
+        val result = destination.synchronize(manifest, false, {
+            it.path.substringAfter('/').byteInputStream()
+        }, {}, {})
+        assertEquals(Counts(downloaded = 3, removed = 1), result)
+        for (path in cases) assertEquals(path, root.resolve("New/$path").toFile().readText())
+        assertEquals("ignored", root.resolve("ignored").toFile().readText())
+        assertEquals(renamed.associate { it.path to it.sha256 }, records.entries())
+    }
+
+    @Test fun aReaderFileCreatedDuringDownloadCannotBeOverwrittenByAPendingMove() {
+        val old = book("old.epub", "one".toByteArray())
+        val moved = old.copy(path = "new.epub")
+        val added = book("other.epub", "two".toByteArray())
+        root.resolve(old.path).toFile().writeText("one")
+        records.record(old)
+        val manifest = Manifest("lib", listOf(moved, added), emptySet())
+        assertThrows(IllegalStateException::class.java) {
+            destination.synchronize(manifest, false, {
+                assertEquals(added, it)
+                root.resolve(moved.path).toFile().writeText("reader copy")
+                "two".byteInputStream()
+            }, {}, {})
+        }
+        assertEquals("reader copy", root.resolve(moved.path).toFile().readText())
+        assertEquals("one", root.resolve(old.path).toFile().readText())
+        assertEquals(old.sha256, records.entries()[old.path])
+    }
+
+    @Test fun aPendingMoveCannotPublishBytesChangedDuringADownload() {
+        val old = book("old.epub", "one".toByteArray())
+        val moved = old.copy(path = "new.epub")
+        val added = book("other.epub", "add".toByteArray())
+        val path = root.resolve(old.path)
+        path.toFile().writeText("one")
+        val time = Files.getLastModifiedTime(path)
+        records.record(old)
+        val manifest = Manifest("lib", listOf(moved, added), emptySet())
+        assertThrows(IllegalStateException::class.java) {
+            destination.synchronize(manifest, false, {
+                assertEquals(added, it)
+                path.toFile().writeText("two")
+                Files.setLastModifiedTime(path, time)
+                "add".byteInputStream()
+            }, {}, {})
+        }
+        assertFalse(Files.exists(root.resolve(moved.path)))
+        assertEquals("two", path.toFile().readText())
+        destination.synchronize(manifest, false, {
+            assertEquals(moved, it)
+            "one".byteInputStream()
+        }, {}, {})
+        assertEquals("one", root.resolve(moved.path).toFile().readText())
+    }
+
+    private fun interruptMoveBeforeIndexWrite(): Book {
+        val old = book("old.epub", "one".toByteArray())
+        val moved = old.copy(path = "new.epub")
+        root.resolve(old.path).toFile().writeText("one")
+        records.record(old)
+        val interrupted = object : Records by records {
+            override fun record(book: Book): Unit = throw IOException("index unavailable")
+        }
+        val manifest = Manifest("lib", listOf(moved), emptySet())
+        assertThrows(IOException::class.java) {
+            Destination(root, stage, interrupted).synchronize(manifest, false,
+                { error("unexpected transfer") }, {}, {})
+        }
+        assertFalse(Files.exists(root.resolve(old.path)))
+        assertEquals("one", root.resolve(moved.path).toFile().readText())
+        assertNotEquals(old.sha256, records.entries()[old.path])
+        return moved
+    }
+
+    @Test fun retryAfterMovingBeforeTheIndexWriteAdoptsTheMovedCopy() {
+        val moved = interruptMoveBeforeIndexWrite()
+        val manifest = Manifest("lib", listOf(moved), emptySet())
+        val result = destination.synchronize(manifest, false, { error("unexpected transfer") }, {}, {})
+        assertEquals(Counts(adopted = 1), result)
+        assertEquals(mapOf(moved.path to moved.sha256), records.entries())
+    }
+
+    @Test fun aSecondRenameAfterAnInterruptedMoveDoesNotLeaveAnOrphan() {
+        val moved = interruptMoveBeforeIndexWrite()
+        val renamed = moved.copy(path = "third.epub")
+        val manifest = Manifest("lib", listOf(renamed), emptySet())
+        destination.synchronize(manifest, false, { "one".byteInputStream() }, {}, {})
+        assertFalse(Files.exists(root.resolve(moved.path)))
+        assertEquals("one", root.resolve(renamed.path).toFile().readText())
+        assertEquals(mapOf(renamed.path to renamed.sha256), records.entries())
+    }
+
+    @Test fun pendingIntentAloneDoesNotGrantOwnershipOfAReaderFile() {
+        val old = book("old.epub", "one".toByteArray())
+        val moved = old.copy(path = "new.epub")
+        records.record(old)
+        records.invalidate(old.path)
+        records.pendingMove = PendingMove(old.path, moved)
+        root.resolve(old.path).toFile().writeText("one")
+        root.resolve(moved.path).toFile().writeText("one")
+        val empty = Manifest("lib", emptyList(), emptySet())
+        destination.synchronize(empty, false, { error("unexpected download") }, {}, {})
+        assertEquals("one", root.resolve(moved.path).toFile().readText())
+        assertFalse(Files.exists(root.resolve(old.path)))
+        assertNull(records.pendingMove)
+        assertTrue(records.entries().isEmpty())
+    }
+
+    @Test fun aReplacedMoveTargetIsNotClaimedOnRecovery() {
+        val moved = interruptMoveBeforeIndexWrite()
+        root.resolve(moved.path).toFile().writeText("two")
+        val empty = Manifest("lib", emptyList(), emptySet())
+        destination.synchronize(empty, false, { error("unexpected download") }, {}, {})
+        assertEquals("two", root.resolve(moved.path).toFile().readText())
+        assertNull(records.pendingMove)
+        assertTrue(records.entries().isEmpty())
+    }
+
+    @Test fun aReaderFileReusingTheOldNameSurvivesMoveRecovery() {
+        val moved = interruptMoveBeforeIndexWrite()
+        val reused = root.resolve("old.epub").toFile()
+        reused.writeText("two")
+        val empty = Manifest("lib", emptyList(), emptySet())
+        destination.synchronize(empty, false, { error("unexpected download") }, {}, {})
+        assertEquals("two", reused.readText())
+        assertFalse(Files.exists(root.resolve(moved.path)))
+        assertNull(records.pendingMove)
+        assertTrue(records.entries().isEmpty())
+    }
+
+    @Test fun cancellationBetweenMovesResumesWithoutLosingDuplicateBooks() {
+        val original = listOf("a.epub", "b.epub", "obsolete.epub")
+        for (path in original) {
+            root.resolve(path).toFile().writeText("copy")
+            records.record(book(path, "copy".toByteArray()))
+        }
+        val first = book("Shelf/first.epub", "copy".toByteArray())
+        val second = first.copy(path = "Shelf/second.epub")
+        val manifest = Manifest("lib", listOf(first, second), emptySet())
+        val progress = mutableListOf<Progress>()
+        assertThrows(InterruptedIOException::class.java) {
+            destination.synchronize(manifest, false, { error("unexpected transfer") }, {
+                if (first.path in records.entries()) throw InterruptedIOException()
+            }, { progress.add(it) })
+        }
+        assertEquals(Progress(1, first.path, totalMoves = 2), progress.last())
+        assertEquals("copy", root.resolve(first.path).toFile().readText())
+        assertFalse(Files.exists(root.resolve(second.path)))
+        assertEquals(2, original.count { Files.exists(root.resolve(it)) })
+
+        val retry = destination.synchronize(manifest, false, { error("unexpected transfer") }, {}, {})
+        assertEquals(Counts(moved = 1, removed = 1), retry)
+        for (path in original) assertFalse(Files.exists(root.resolve(path)))
+        for (book in manifest.files) assertEquals("copy", root.resolve(book.path).toFile().readText())
     }
 
     @Test fun conflictingNamesFailBeforeAnyManagedRemoval() {

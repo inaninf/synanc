@@ -158,7 +158,10 @@ class ServerTest {
                 val old = library.resolve("Author 1/$name")
                 Files.move(old, old.resolveSibling("Retitled $i.epub"))
                 Files.move(library.resolve("Author 2/$name"), moved.resolve(name))
-                library.resolve("Author 3/$name").toFile().writeText("revised $i".padEnd(4096, '.'))
+                val revised = library.resolve("Author 3/$name")
+                val originalTime = Files.getLastModifiedTime(revised)
+                revised.toFile().writeText("revised $i".padEnd(4096, '.'))
+                Files.setLastModifiedTime(revised, originalTime)
                 library.resolve("Author 4/$name").toFile().writeText("longer edition $i".padEnd(8192, '.'))
                 Files.delete(library.resolve("Author 5/$name"))
             }
@@ -177,7 +180,10 @@ class ServerTest {
             assertEquals("book 4-50".padEnd(4096, '.'), reader.resolve(stale).toFile().readText())
             assertFalse(Files.exists(stage.resolve("partial")))
             for (i in 0 until 100) {
-                assertTrue(Files.exists(reader.resolve("Author 5/Title $i.epub")))
+                for (author in listOf(0, 1, 2, 5)) {
+                    val path = reader.resolve("Author $author/Title $i.epub")
+                    assertEquals("book $author-$i".padEnd(4096, '.'), path.toFile().readText())
+                }
             }
 
             val retry = Destination(reader, stage, records)
@@ -185,8 +191,9 @@ class ServerTest {
                 assertTrue("Repeated download: ${book.path}", completed.add(book.path))
                 remote.blob(book)
             }, {}, {})
-            assertEquals(900, completed.size)
-            assertEquals(400, retried.removed)
+            assertEquals(600, completed.size)
+            assertEquals(300, retried.moved)
+            assertEquals(100, retried.removed)
             println("Mixed update downloaded ${completed.size} books including ${retried.downloaded} on retry")
             val expected = fileNames(library).filterNot { it == ".synancignore" || it.endsWith(".tmp") }.toSet()
             assertEquals(5300, expected.size)

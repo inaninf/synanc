@@ -72,8 +72,10 @@ file metadata and hashes only files whose metadata changed. The reader trusts pr
 files and fetches changed content. Select "Recheck previously synced files" to repair books
 edited or deleted on the reader.
 
-Removing a laptop file removes its previously managed copy. A newly ignored managed file stays
-on the reader. Files found only on the reader, such as annotation sidecars, stay in place.
+For a rename or move to a new path, synanc checks the old managed copy against the laptop's
+digest. If it matches, synanc moves the file locally after the downloads finish. Missing or
+changed copies are downloaded. Removing a laptop file removes its previously managed copy.
+Newly ignored files and reader-only files, such as annotation sidecars, stay where they are.
 If a directory and a file need the same name, sync reports the conflict so the existing contents
 can be moved safely.
 

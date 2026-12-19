@@ -17,15 +17,22 @@ import java.util.Locale
 
 internal data class Book(val path: String, val size: Long, val sha256: String)
 internal data class Manifest(val library: String, val files: List<Book>, val ignored: Set<String>)
+internal data class PendingMove(val from: String, val book: Book)
 
 internal interface Records {
+    var pendingMove: PendingMove?
     fun entries(): Map<String, String>
     fun invalidate(path: String)
     fun record(book: Book)
     fun forget(path: String)
 }
 
-internal data class Counts(var downloaded: Int = 0, var adopted: Int = 0, var removed: Int = 0)
+internal data class Counts(
+    var downloaded: Int = 0,
+    var adopted: Int = 0,
+    var removed: Int = 0,
+    var moved: Int = 0,
+)
 
 private val digestPattern = Regex("[0-9a-f]{64}")
 
@@ -141,9 +148,26 @@ private fun matches(
     return total == book.size && hex(digest.digest()) == book.sha256
 }
 
-internal data class Progress(val position: Int, val path: String)
+internal data class Progress(val position: Int, val path: String, val totalMoves: Int = 0)
 
 internal class Destination(val root: Path, val stage: Path, val records: Records)
+
+private fun Destination.recoverMove(verified: (Path, Book) -> Boolean): Book? {
+    val move = records.pendingMove ?: return null
+    val source = destination(root, move.from, false)
+    var recovered: Book? = null
+    // A reader app may have reused the old name after the move.
+    if (!verified(source, move.book)) {
+        val target = destination(root, move.book.path, false)
+        if (verified(target, move.book)) {
+            records.record(move.book)
+            recovered = move.book
+        }
+        records.forget(move.from)
+    }
+    records.pendingMove = null
+    return recovered
+}
 
 internal fun Destination.synchronize(
     manifest: Manifest,
@@ -156,9 +180,29 @@ internal fun Destination.synchronize(
     val foldCase = Files.exists(upperStage, NOFOLLOW_LINKS) && Files.isSameFile(upperStage, stage)
     fun key(path: String) = if (foldCase) path.uppercase(Locale.ROOT).lowercase(Locale.ROOT) else path
     val desired = validate(manifest, stage, ::key)
-    val previous = records.entries().toMutableMap()
     val counts = Counts()
     val buffer = ByteArray(128 * 1024)
+    fun verified(path: Path, book: Book, attrs: BasicFileAttributes? = attributes(path)): Boolean {
+        if (attrs == null) return false
+        require(attrs.isRegularFile) { "Expected a regular file at $path" }
+        return attrs.size() == book.size && Files.newInputStream(path, NOFOLLOW_LINKS).use {
+            matches(it, null, book, buffer, checkRunning)
+        }
+    }
+
+    checkRunning()
+    val recovered = recoverMove { path, book -> verified(path, book) }
+    if (recovered != null && recovered in manifest.files) counts.adopted++
+    val previous = records.entries().toMutableMap()
+    val ignored = manifest.ignored.mapTo(HashSet(), ::key)
+    val retired = HashMap<String, ArrayDeque<String>>()
+    for ((path, digest) in previous) {
+        val name = key(path)
+        if (name !in desired && name !in ignored && digest.isNotEmpty()) {
+            retired.getOrPut(digest) { ArrayDeque() }.add(path)
+        }
+    }
+    val moves = mutableListOf<PendingMove>()
     val partial = stage.resolve("partial")
     Files.deleteIfExists(partial)
     for ((index, book) in manifest.files.withIndex()) {
@@ -168,15 +212,17 @@ internal fun Destination.synchronize(
         progress(Progress(index + 1, book.path))
         val target = destination(root, book.path, true)
         val attrs = attributes(target)
-        if (attrs != null) {
-            require(attrs.isRegularFile) { "Expected a regular file at $target" }
-            if (attrs.size() == book.size && Files.newInputStream(target, NOFOLLOW_LINKS).use {
-                    matches(it, null, book, buffer, checkRunning)
-                }) {
-                if (old != book.sha256) {
-                    records.record(book)
-                    counts.adopted++
-                }
+        if (verified(target, book, attrs)) {
+            if (old != book.sha256) {
+                records.record(book)
+                counts.adopted++
+            }
+            continue
+        }
+        if (old == null && attrs == null) {
+            val from = retired[book.sha256]?.removeFirstOrNull()
+            if (from != null && verified(destination(root, from, false), book)) {
+                moves.add(PendingMove(from, book))
                 continue
             }
         }
@@ -197,9 +243,28 @@ internal fun Destination.synchronize(
             Files.deleteIfExists(partial)
         }
     }
+    // Keep every old path in place until all downloads have succeeded.
+    for ((index, move) in moves.withIndex()) {
+        checkRunning()
+        progress(Progress(index + 1, move.book.path, moves.size))
+        val source = destination(root, move.from, false)
+        val target = destination(root, move.book.path, false)
+        check(attributes(target) == null) { "Reader file appeared at $target. Run sync again." }
+        // Other downloads may have taken minutes. An edit can preserve size and timestamp.
+        check(verified(source, move.book)) { "Reader file changed at $source. Run sync again." }
+        checkRunning()
+        records.invalidate(move.from)
+        records.pendingMove = move
+        Files.move(source, target)
+        records.record(move.book)
+        records.forget(move.from)
+        records.pendingMove = null
+        previous.remove(move.from)
+        counts.moved++
+    }
     for (path in previous.keys) {
         checkRunning()
-        if (path !in manifest.ignored) {
+        if (key(path) !in ignored) {
             val target = destination(root, path, false)
             val attrs = attributes(target)
             if (attrs != null) {

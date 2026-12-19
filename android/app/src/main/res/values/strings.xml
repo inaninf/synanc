@@ -14,5 +14,6 @@
     <string name="stopping">Stopping</string>
     <string name="loading">Reading the laptop library</string>
     <string name="progress">File %1$d of %2$d\n%3$s</string>
-    <string name="result">Downloaded %1$d, adopted %2$d, removed %3$d in %4$.1f s</string>
+    <string name="moving">Moving %1$d of %2$d\n%3$s</string>
+    <string name="result">Downloaded %1$d, adopted %2$d, moved %3$d, removed %4$d in %5$.1f s</string>
 </resources>
