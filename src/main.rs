@@ -131,6 +131,8 @@ async fn main() -> Result<()> {
         let Ok(permit) = connections.clone().try_acquire_owned() else {
             continue;
         };
+        // A small body can be ready while the client still owes an ACK for the headers.
+        let _ = socket.set_nodelay(true);
         let tls = identity.tls.clone();
         let service = service.clone();
         tokio::spawn(async move {
