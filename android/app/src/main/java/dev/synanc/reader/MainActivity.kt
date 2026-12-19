@@ -36,7 +36,7 @@ class MainActivity : Activity() {
     private lateinit var pairing: EditText
     private lateinit var folder: EditText
     private lateinit var volume: Spinner
-    private lateinit var volumes: List<StorageVolume>
+    private var volumes = emptyList<StorageVolume>()
     private lateinit var verify: CheckBox
     private lateinit var sync: Button
     private lateinit var permission: Button
@@ -64,8 +64,12 @@ class MainActivity : Activity() {
             importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
             isSaveEnabled = false
         }
-        label("Storage volume")
-        volume = Spinner(this).also(form::addView)
+        val storageLabel = label("Storage volume")
+        volume = Spinner(this).apply {
+            id = View.generateViewId()
+            storageLabel.labelFor = id
+            form.addView(this)
+        }
         folder = field("Book folder on that volume", prefs.getString("folder", "Books").orEmpty(), "Books")
         permission = Button(this).apply {
             text = "Allow file access"
@@ -89,22 +93,40 @@ class MainActivity : Activity() {
             form.addView(this)
         }
         status = label(prefs.getString("lastResult", "").orEmpty())
+        if (savedInstanceState == null) {
+            val saved = prefs.getString("volume", null)
+            showVolumes(saved, autoSelect = saved == null)
+        } else {
+            showVolumes(savedInstanceState.getString("volume"))
+        }
     }
 
     override fun onResume() {
         super.onResume()
         permission.visibility = if (Environment.isExternalStorageManager()) View.GONE else View.VISIBLE
-        volumes = getSystemService(StorageManager::class.java).storageVolumes.filter {
+        showVolumes(selectedDirectory()?.toString())
+    }
+
+    private fun showVolumes(requested: String?, autoSelect: Boolean = false) {
+        val mounted = getSystemService(StorageManager::class.java).storageVolumes.filter {
             it.state == Environment.MEDIA_MOUNTED && it.directory != null
         }
+        if (volume.adapter != null && mounted == volumes) return
+        volumes = mounted
         volume.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item,
             listOf("Select a storage volume") + volumes.map { it.getDescription(this) })
-        val saved = prefs.getString("volume", null)
-        val index = volumes.indexOfFirst { it.directory.toString() == saved }
-        volume.setSelection(if (saved == null && volumes.size == 1) 1 else index + 1)
-        if (saved != null && index < 0) {
-            status.text = "Saved storage volume is unavailable. Select the intended volume before syncing."
+        val index = volumes.indexOfFirst { it.directory.toString() == requested }
+        volume.setSelection(if (autoSelect && volumes.size == 1) 1 else index + 1)
+        if (requested != null && index < 0) {
+            status.text = "Storage volume unavailable. Select a volume before syncing."
         }
+    }
+
+    private fun selectedDirectory() = volumes.getOrNull(volume.selectedItemPosition - 1)?.directory
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("volume", selectedDirectory()?.toString())
     }
 
     override fun onStop() {
@@ -132,8 +154,7 @@ class MainActivity : Activity() {
     private fun startSync() {
         try {
             require(Environment.isExternalStorageManager()) { "Grant file access first" }
-            val selected = volumes.getOrNull(volume.selectedItemPosition - 1)?.directory
-                ?: error("Select a mounted storage volume")
+            val selected = selectedDirectory() ?: error("Select a mounted storage volume")
             val folderName = folder.text.toString()
             val parts = components(folderName)
             val manager = getSystemService(ConnectivityManager::class.java)
