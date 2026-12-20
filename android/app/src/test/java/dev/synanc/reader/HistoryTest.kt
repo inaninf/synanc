@@ -3,6 +3,8 @@ package dev.synanc.reader
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.IOException
+import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.random.Random
@@ -36,10 +38,12 @@ private data class Batch(
     val readerEdit: Pair<String, String?>?,
     val freshIndex: Boolean,
     val recheck: Boolean,
+    val interruptAt: Int?,
 )
 
 private fun history(seed: Int): List<Batch> {
     val random = Random(seed)
+    val faults = Random(seed.inv())
     val source = mutableMapOf<String, String>()
     val ignored = mutableSetOf<String>()
     return List(16) {
@@ -63,8 +67,9 @@ private fun history(seed: Int): List<Batch> {
             1 -> names.random(random) to "bad"
             else -> null
         }
+        val interruptAt = if (faults.nextInt(4) == 0) faults.nextInt((source.keys - ignored).size + 1) else null
         Batch(source.toMap(), ignored.toSet(), edit, freshIndex = random.nextInt(8) == 0,
-            recheck = edit != null || random.nextInt(5) == 0)
+            recheck = edit != null || random.nextInt(5) == 0, interruptAt = interruptAt)
     }
 }
 
@@ -125,21 +130,41 @@ private class Reader(private val root: Path) {
         val wanted = batch.source - batch.ignored
         val retired = managed.keys - wanted.keys - batch.ignored
         val expected = requiredTransfers(reader, managed, retired, wanted)
+        val books = wanted.map { (name, text) -> book(name, text.toByteArray()) }
+        val manifest = Manifest("lib", books, batch.ignored)
+        val fetched = mutableListOf<String>()
+        fun fetch(item: Book): InputStream {
+            val text = wanted.getValue(item.path)
+            fetched.add(text)
+            return text.byteInputStream()
+        }
+
+        // One entry disappears on the laptop between listing and download. Only
+        // successful downloads before that entry may have changed the card.
+        if (batch.interruptAt != null) {
+            val withdrawn = book("withdrawn", "unavailable".toByteArray())
+            val stale = books.toMutableList().apply { add(batch.interruptAt, withdrawn) }
+            val interim = reader.toMutableMap()
+            val first = Destination(root, stage, records)
+            class Withdrawn : IOException()
+            assertThrows(Withdrawn::class.java) {
+                first.synchronize(manifest.copy(files = stale), batch.recheck, { item ->
+                    if (item == withdrawn) throw Withdrawn()
+                    interim[item.path] = wanted.getValue(item.path)
+                    fetch(item)
+                }, {}, {})
+            }
+            assertEquals(interim, readerFiles(root))
+        }
+
         for (name in retired) reader.remove(name)
         reader.putAll(wanted)
         managed = wanted
-
-        val books = wanted.map { (name, text) -> book(name, text.toByteArray()) }
-        val manifest = Manifest("lib", books, batch.ignored)
+        val completed = fetched.size
         val destination = Destination(root, stage, records)
-        val fetched = mutableListOf<String>()
-        val counts = destination.synchronize(manifest, batch.recheck, { item ->
-            val text = wanted.getValue(item.path)
-            fetched.add(text)
-            text.byteInputStream()
-        }, {}, {})
+        val counts = destination.synchronize(manifest, batch.recheck, ::fetch, {}, {})
         assertEquals(expected, fetched.sorted())
-        assertEquals(fetched.size, counts.downloaded)
+        assertEquals(fetched.size, completed + counts.downloaded)
         assertEquals(reader, readerFiles(root))
         assertEquals(books.associate { it.path to it.sha256 }, records.entries())
         assertNull(records.pendingMove)
@@ -147,14 +172,40 @@ private class Reader(private val root: Path) {
         val unchanged = destination.synchronize(manifest, false, { error("Repeated download: $it") }, {}, {})
         assertEquals(Counts(), unchanged)
         assertEquals(reader, readerFiles(root))
-        return counts
+        return counts.copy(downloaded = fetched.size)
     }
+}
+
+// Batches are snapshots. Dropping an earlier batch always leaves a legal history.
+private fun reduceHistory(history: List<Batch>, failure: AssertionError): List<Batch> {
+    fun assertion(error: AssertionError) = error.stackTrace.firstOrNull { it.className == Reader::class.java.name }
+
+    val reduced = history.toMutableList()
+    for (index in history.lastIndex - 1 downTo 0) {
+        val candidate = reduced.toMutableList().apply { removeAt(index) }
+        var step = 0
+        val replay = runCatching {
+            inTemporaryFolder { root ->
+                val reader = Reader(root)
+                for (batch in candidate) {
+                    reader.sync(batch)
+                    step++
+                }
+            }
+        }.exceptionOrNull()
+        if (step == candidate.lastIndex && replay is AssertionError && replay.message == failure.message &&
+            assertion(replay) == assertion(failure)) {
+            reduced.removeAt(index)
+        }
+    }
+    return reduced
 }
 
 class HistoryTest {
     @Test fun syncTracksOwnershipAcrossBatches() {
         val seeds = historySeeds(64)
         val totals = Counts()
+        var interrupted = 0
         for (seed in seeds) inTemporaryFolder { root ->
             val reader = Reader(root)
             val batches = history(seed)
@@ -162,15 +213,17 @@ class HistoryTest {
                 val result = try {
                     reader.sync(batch)
                 } catch (failure: Throwable) {
-                    val trace = batches.take(step + 1).joinToString("\n")
-                    throw AssertionError("SYNANC_TEST_SEED=$seed step $step\n$trace", failure)
+                    val prefix = batches.take(step + 1)
+                    val trace = if (failure is AssertionError) reduceHistory(prefix, failure) else prefix
+                    throw AssertionError("SYNANC_TEST_SEED=$seed step $step\n" + trace.joinToString("\n"), failure)
                 }
+                if (batch.interruptAt != null) interrupted++
                 totals.adopted += result.adopted
                 totals.downloaded += result.downloaded
                 totals.moved += result.moved
                 totals.removed += result.removed
             }
         }
-        println("Checked reader histories $seeds with $totals")
+        println("Checked reader histories $seeds with $interrupted interruptions and $totals")
     }
 }
