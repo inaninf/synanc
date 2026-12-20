@@ -13,6 +13,12 @@ pub struct Identity {
     pub pairing_code: String,
 }
 
+#[derive(Clone, Copy)]
+pub enum Pairing {
+    Reuse,
+    Rotate,
+}
+
 struct Credentials {
     certificate_pem: Vec<u8>,
     key_pem: Vec<u8>,
@@ -20,7 +26,7 @@ struct Credentials {
 }
 
 impl Identity {
-    pub fn load(db: &mut Connection, state: &Path) -> Result<Self> {
+    pub fn load(db: &mut Connection, state: &Path, pairing: Pairing) -> Result<Self> {
         // Two servers starting together must agree on the first pairing code.
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute_batch(
@@ -42,9 +48,18 @@ impl Identity {
                 },
             )
             .optional()?;
-        let credentials = match stored {
-            Some(credentials) => credentials,
-            None => {
+        let credentials = match (stored, pairing) {
+            (Some(credentials), Pairing::Reuse) => credentials,
+            (Some(mut credentials), Pairing::Rotate) => {
+                credentials.token = new_token()?;
+                tx.execute(
+                    "UPDATE identity SET token = ?1 WHERE slot = 1",
+                    [&credentials.token],
+                )?;
+                credentials
+            }
+            (None, Pairing::Rotate) => anyhow::bail!("no saved pairing to rotate"),
+            (None, Pairing::Reuse) => {
                 let credentials = generate_credentials(state)?;
                 tx.execute(
                     "INSERT INTO identity VALUES (1, ?1, ?2, ?3)",
@@ -77,6 +92,12 @@ impl Identity {
     }
 }
 
+fn new_token() -> Result<Vec<u8>> {
+    let mut token = vec![0u8; 16];
+    getrandom::fill(&mut token).map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok(token)
+}
+
 fn generate_credentials(state: &Path) -> Result<Credentials> {
     let temp = tempfile::tempdir_in(state)?;
     let output = Command::new("openssl")
@@ -94,11 +115,30 @@ fn generate_credentials(state: &Path) -> Result<Credentials> {
 
     let certificate_pem = fs::read(temp.path().join("cert.pem"))?;
     let key_pem = fs::read(temp.path().join("key.pem"))?;
-    let mut token = vec![0u8; 16];
-    getrandom::fill(&mut token).map_err(|e| anyhow::anyhow!("{e}"))?;
     Ok(Credentials {
         certificate_pem,
         key_pem,
-        token,
+        token: new_token()?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_tls_setup_rolls_back_the_token_change() -> Result<()> {
+        let state = tempfile::tempdir()?;
+        let mut db = Connection::open_in_memory()?;
+        let original = Identity::load(&mut db, state.path(), Pairing::Reuse)?;
+        let key: Vec<u8> = db.query_row("SELECT key FROM identity", [], |row| row.get(0))?;
+
+        db.execute("UPDATE identity SET key = X''", [])?;
+        assert!(Identity::load(&mut db, state.path(), Pairing::Rotate).is_err());
+
+        db.execute("UPDATE identity SET key = ?1", [key])?;
+        let restored = Identity::load(&mut db, state.path(), Pairing::Reuse)?;
+        assert!(restored.pairing_code == original.pairing_code);
+        Ok(())
+    }
 }

@@ -46,6 +46,27 @@ The app pins the laptop certificate before sending its reader token. The server 
 token to list or download files. Sync starts only when requested and uses the selected Wi-Fi
 connection.
 
+## Replace a reader
+
+If a reader is lost or the code is exposed, stop every server using that state directory.
+Start the server once with `--rotate-pairing`, using the same library and any custom
+`--state-dir` you used before.
+
+```sh
+cargo run --release --locked -- "/path/to/Books" --listen 192.168.1.10:8787 --rotate-pairing
+```
+
+The server prints a new code and starts serving. Enter it on every reader you still use.
+The old code can no longer fetch books. Files already on a lost reader remain there.
+Rotation keeps the laptop certificate, library identity and cached file hashes. While this
+server runs, it has exclusive use of the state directory. Omit the flag on later starts.
+To see the current code again without changing it, use `--show-pairing`.
+
+On a replacement reader, select an empty folder to download the library or choose the old
+folder on a surviving card to reuse matching files. A fresh installation cannot tell which
+extra files it used to manage, so it leaves them on the card. Annotations stored only on
+the lost reader cannot be recovered from the laptop.
+
 ## What gets copied
 
 All regular files under the source directory are eligible, including hidden files. Symlinks are

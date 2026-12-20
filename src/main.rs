@@ -11,9 +11,10 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
-use rusqlite::Connection;
+use identity::{Identity, Pairing};
+use rusqlite::{Connection, OpenFlags};
 use std::convert::Infallible;
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io;
 use std::net::SocketAddr;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -45,6 +46,9 @@ struct Args {
     /// Print the secret pairing code for entry on the reader
     #[arg(long)]
     show_pairing: bool,
+    /// Revoke the old code for all readers, print the new code and serve the library
+    #[arg(long)]
+    rotate_pairing: bool,
 }
 
 type Body = UnsyncBoxBody<Bytes, io::Error>;
@@ -70,7 +74,17 @@ fn default_state_dir() -> Result<PathBuf> {
     )
 }
 
-fn open_db(state: &Path, library: &Path) -> Result<Connection> {
+fn open_private_file(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(path)
+}
+
+fn prepare_state(state: &Path, library: &Path, pairing: Pairing) -> Result<(File, PathBuf)> {
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -79,14 +93,24 @@ fn open_db(state: &Path, library: &Path) -> Result<Connection> {
         !state.canonicalize()?.starts_with(library),
         "state directory must be outside the library"
     );
+    // Servers keep the token in memory. A rotation must exclude even servers on other ports.
+    let lock = open_private_file(&state.join("server.lock"))?;
     let path = state.join("synanc.sqlite3");
-    OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .open(&path)?;
-    Ok(Connection::open(path)?)
+    match pairing {
+        Pairing::Rotate => {
+            lock.try_lock().context(
+                "stop all servers using this state directory before rotating the pairing code",
+            )?;
+            ensure!(path.try_exists()?, "no saved pairing to rotate");
+        }
+        Pairing::Reuse => {
+            lock.try_lock_shared().context(
+                "another server started with --rotate-pairing is using this state directory",
+            )?;
+            open_private_file(&path)?;
+        }
+    }
+    Ok((lock, path))
 }
 
 fn manifest(catalog: &mut Catalog) -> Result<Vec<u8>> {
@@ -111,17 +135,25 @@ async fn main() -> Result<()> {
         Some(path) => path,
         None => default_state_dir()?,
     };
-    let mut db = open_db(&state, &root)?;
-    let identity = identity::Identity::load(&mut db, &state)?;
-    let mut catalog = Catalog::open(&root, db)?;
+    let pairing = if args.rotate_pairing {
+        Pairing::Rotate
+    } else {
+        Pairing::Reuse
+    };
+    let (_lock, path) = prepare_state(&state, &root, pairing)?;
+    let open_db = || Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE);
+    let mut catalog = Catalog::open(&root, open_db()?)?;
     eprintln!("Indexing the library. The first pass reads each source file.");
     manifest(&mut catalog)?;
 
     let listener = TcpListener::bind(args.listen)
         .await
         .context("binding HTTPS listener")?;
-    eprintln!("Listening on https://{}", listener.local_addr()?);
-    if args.show_pairing {
+    let address = listener.local_addr()?;
+    // Preserve the previous pairing if the library scan or listener setup fails.
+    let identity = Identity::load(&mut open_db()?, &state, pairing)?;
+    eprintln!("Listening on https://{address}");
+    if args.show_pairing || args.rotate_pairing {
         println!("{}", identity.pairing_code);
     }
 

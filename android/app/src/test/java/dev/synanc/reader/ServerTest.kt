@@ -8,7 +8,9 @@ import org.junit.rules.TemporaryFolder
 import java.io.Closeable
 import java.io.IOException
 import java.io.InterruptedIOException
+import java.net.InetAddress
 import java.net.Proxy
+import java.net.ServerSocket
 import java.net.URL
 import java.nio.file.Files
 import java.nio.file.Path
@@ -20,10 +22,16 @@ import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
 import kotlin.system.measureNanoTime
 
-private class Server(exe: String, library: Path, state: Path) : Closeable {
-    private val log = state.resolve("server.log").toFile()
+private class Server(
+    exe: String,
+    library: Path,
+    state: Path,
+    rotate: Boolean = false,
+    listen: String = "127.0.0.1:0",
+) : Closeable {
+    private val log = Files.createTempFile(state, "server-", ".log").toFile()
     private val process = ProcessBuilder(exe, library.toString(), "--state-dir", state.toString(),
-        "--listen", "127.0.0.1:0", "--show-pairing").redirectError(log).start()
+        "--listen", listen, if (rotate) "--rotate-pairing" else "--show-pairing").redirectError(log).start()
     val address: String
     val pairing: String
 
@@ -42,6 +50,7 @@ private class Server(exe: String, library: Path, state: Path) : Closeable {
 
     fun remote(code: String = pairing) = Remote(address, code) { it.openConnection(Proxy.NO_PROXY) }
     fun lastLogLine(): String = log.readLines().last()
+    fun startupScan(): String = log.readLines().first { it.contains("files, hashed") }
 
     fun statusWithoutToken(path: String): Int {
         val trust = PinnedTrust(Base64.getUrlDecoder().decode(pairing).copyOf(32))
@@ -112,6 +121,67 @@ class ServerTest {
             assertTrue(line, line.contains("scanning the library: $reason"))
             Files.delete(invalid)
             assertTrue(remote.manifest().files.isEmpty())
+        }
+    }
+
+    @Test(timeout = 30_000) fun rotationRevokesTheOldCodeWithoutChangingTheLibraryOrCertificate() {
+        val exe = serverExecutable()
+        val library = temp.newFolder("source").toPath()
+        val state = temp.newFolder("state").toPath()
+        val bytes = "book contents".toByteArray()
+        Files.write(library.resolve("Test.epub"), bytes)
+        val (oldCode, manifest) = Server(exe, library, state).use { server ->
+            server.pairing to server.remote().manifest()
+        }
+        val book = manifest.files.single()
+
+        fun checkAccess(server: Server, code: String) {
+            val revoked = server.remote(oldCode)
+            val deniedList = assertThrows(IOException::class.java) { revoked.manifest() }
+            val deniedBook = assertThrows(IOException::class.java) { revoked.blob(book).close() }
+            assertTrue(deniedList.message.orEmpty().contains("HTTP 401"))
+            assertTrue(deniedBook.message.orEmpty().contains("HTTP 401"))
+            val replacement = server.remote(code)
+            assertEquals(manifest, replacement.manifest())
+            assertArrayEquals(bytes, replacement.blob(book).use { it.readBytes() })
+        }
+
+        val newCode = Server(exe, library, state, rotate = true).use { server ->
+            assertTrue(server.startupScan().contains("hashed 0 (0 bytes)"))
+            checkAccess(server, server.pairing)
+            server.pairing
+        }
+        Server(exe, library, state).use { server ->
+            assertTrue("Restart printed a different pairing code", server.pairing == newCode)
+            checkAccess(server, newCode)
+        }
+    }
+
+    @Test(timeout = 30_000) fun failedRotationLeavesTheCurrentPairingUsable() {
+        val exe = serverExecutable()
+        val library = temp.newFolder("source").toPath()
+        val state = temp.newFolder("state").toPath()
+        fun reject(reason: String, root: Path = library, listen: String = "127.0.0.1:0") {
+            val failure = assertThrows(IllegalStateException::class.java) {
+                Server(exe, root, state, rotate = true, listen = listen).use { fail("Unexpected rotation") }
+            }
+            assertTrue(failure.message, failure.message.orEmpty().contains(reason))
+        }
+
+        reject("no saved pairing")
+        val original = Server(exe, library, state).use { server ->
+            reject("stop all servers")
+            server.pairing
+        }
+        reject("different library", root = temp.newFolder("other").toPath())
+        val invalid = Files.createDirectory(library.resolve(".synancignore"))
+        reject(".synancignore must be a regular file")
+        Files.delete(invalid)
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { socket ->
+            reject("binding HTTPS listener", listen = "127.0.0.1:${socket.localPort}")
+        }
+        Server(exe, library, state).use { server ->
+            assertTrue(server.remote(original).manifest().files.isEmpty())
         }
     }
 
