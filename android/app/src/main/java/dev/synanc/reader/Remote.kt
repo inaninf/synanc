@@ -79,7 +79,15 @@ internal class Remote(address: String, code: String, private val connect: (URL) 
             conn.setRequestProperty("Authorization", auth)
             conn.setRequestProperty("Accept-Encoding", "identity")
             val status = conn.responseCode
-            if (status != 200) throw IOException("Laptop returned HTTP $status for ${path.substringBeforeLast('/')}")
+            if (status != 200) {
+                val message = when (status) {
+                    401 -> "Check the pairing code."
+                    409 -> "A book changed or became unavailable on the laptop. Sync again."
+                    503 -> "Check the server output on the laptop."
+                    else -> "The laptop could not complete the request."
+                }
+                throw IOException("$message (HTTP $status)")
+            }
             return conn.inputStream
         } catch (e: Exception) {
             conn.disconnect()

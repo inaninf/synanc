@@ -26,6 +26,8 @@ use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 use tokio_util::io::ReaderStream;
 
+const MAX_CONNECTIONS: usize = 32;
+
 #[derive(Parser)]
 #[command(
     version,
@@ -89,7 +91,7 @@ fn open_db(state: &Path, library: &Path) -> Result<Connection> {
 
 fn manifest(catalog: &mut Catalog) -> Result<Vec<u8>> {
     let start = Instant::now();
-    let (manifest, stats) = catalog.scan()?;
+    let (manifest, stats) = catalog.scan().context("scanning the library")?;
     let json = serde_json::to_vec(&manifest)?;
     eprintln!(
         "{} files, hashed {} ({} bytes) in {:.2?}",
@@ -127,10 +129,16 @@ async fn main() -> Result<()> {
         catalog: Mutex::new(catalog),
         authorization: identity.authorization,
     });
-    let connections = Arc::new(Semaphore::new(32));
+    let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let mut next_limit_warning = Instant::now();
     loop {
         let (socket, _) = listener.accept().await?;
         let Ok(permit) = connections.clone().try_acquire_owned() else {
+            let now = Instant::now();
+            if now >= next_limit_warning {
+                eprintln!("Refused a connection. All {MAX_CONNECTIONS} connections are in use.");
+                next_limit_warning = now + Duration::from_secs(60);
+            }
             continue;
         };
         // A small body can be ready while the client still owes an ACK for the headers.
@@ -193,12 +201,11 @@ async fn serve(
 
     let path = req.uri().path().to_owned();
     match tokio::task::spawn_blocking(move || service.get(&path)).await {
-        Ok(Ok(response)) => Ok(response),
-        failed => {
-            eprintln!("Request failed: {failed:?}");
-            Ok(error(StatusCode::SERVICE_UNAVAILABLE))
-        }
+        Ok(Ok(response)) => return Ok(response),
+        Ok(Err(err)) => eprintln!("Request failed: {err:#}"),
+        Err(err) => eprintln!("Request task failed: {err}"),
     }
+    Ok(error(StatusCode::SERVICE_UNAVAILABLE))
 }
 
 impl Service {

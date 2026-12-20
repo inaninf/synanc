@@ -20,14 +20,27 @@ import javax.net.ssl.SSLContext
 import kotlin.system.measureNanoTime
 
 private class Server(exe: String, library: Path, state: Path) : Closeable {
+    private val log = state.resolve("server.log").toFile()
     private val process = ProcessBuilder(exe, library.toString(), "--state-dir", state.toString(),
-        "--listen", "127.0.0.1:0", "--show-pairing").start()
-    private val log = process.errorStream.bufferedReader()
-    val address = generateSequence { log.readLine() }.first { it.startsWith("Listening on ") }
-        .removePrefix("Listening on ")
-    val pairing: String = process.inputStream.bufferedReader().readLine()
+        "--listen", "127.0.0.1:0", "--show-pairing").redirectError(log).start()
+    val address: String
+    val pairing: String
+
+    init {
+        try {
+            // The server prints its address on stderr before the pairing code on stdout.
+            pairing = process.inputStream.bufferedReader().use { it.readLine() }
+                ?: error("Server stopped during startup.\n${log.readText()}")
+            address = log.readLines().firstOrNull { it.startsWith("Listening on ") }
+                ?.removePrefix("Listening on ") ?: error("Missing server address.\n${log.readText()}")
+        } catch (e: Exception) {
+            close()
+            throw e
+        }
+    }
+
     fun remote(code: String = pairing) = Remote(address, code) { it.openConnection(Proxy.NO_PROXY) }
-    fun scanLog(): String = log.readLine()
+    fun lastLogLine(): String = log.readLines().last()
 
     fun statusWithoutToken(path: String): Int {
         val trust = PinnedTrust(Base64.getUrlDecoder().decode(pairing).copyOf(32))
@@ -40,13 +53,18 @@ private class Server(exe: String, library: Path, state: Path) : Closeable {
 
     override fun close() {
         process.destroy()
-        if (!process.waitFor(5, TimeUnit.SECONDS)) process.destroyForcibly()
-        log.close()
+        if (!process.waitFor(5, TimeUnit.SECONDS)) process.destroyForcibly().waitFor()
     }
 }
 
 class ServerTest {
     @get:Rule val temp = TemporaryFolder()
+
+    private fun serverExecutable(): String {
+        val configured = System.getenv("SYNANC_TEST_SERVER")
+        assumeNotNull(configured)
+        return requireNotNull(configured)
+    }
 
     private fun populate(library: Path, reader: Path) {
         for (d in 0 until 50) {
@@ -74,10 +92,32 @@ class ServerTest {
         }
     }
 
+    @Test(timeout = 30_000) fun failedScanExplainsTheCauseOnTheLaptop() {
+        val exe = serverExecutable()
+        val library = temp.newFolder("source").toPath()
+        val state = temp.newFolder("state").toPath()
+        val invalid = Files.createDirectory(library.resolve(".synancignore"))
+        val reason = ".synancignore must be a regular file"
+        val startup = assertThrows(IllegalStateException::class.java) {
+            Server(exe, library, state).use { fail("Invalid ignore file was accepted") }
+        }
+        assertTrue(startup.message, startup.message.orEmpty().contains(reason))
+
+        Files.delete(invalid)
+        Server(exe, library, state).use { server ->
+            val remote = server.remote()
+            Files.createDirectory(invalid)
+            val failure = assertThrows(IOException::class.java) { remote.manifest() }
+            assertEquals("Check the server output on the laptop. (HTTP 503)", failure.message)
+            val line = server.lastLogLine()
+            assertTrue(line, line.contains("scanning the library: $reason"))
+            Files.delete(invalid)
+            assertTrue(remote.manifest().files.isEmpty())
+        }
+    }
+
     @Test(timeout = 120_000) fun pairedReaderAdoptsThenPullsOneAdditionAfterServerRestart() {
-        val configured = System.getenv("SYNANC_TEST_SERVER")
-        assumeNotNull(configured)
-        val exe = requireNotNull(configured)
+        val exe = serverExecutable()
         val library = temp.newFolder("source").toPath()
         val reader = temp.newFolder("reader").toPath()
         val state = temp.newFolder("state").toPath()
@@ -95,7 +135,7 @@ class ServerTest {
             val first = server.remote().manifest()
             assertThrows(SSLException::class.java) { server.remote(wrongByte(0)).manifest() }
             val denied = assertThrows(IOException::class.java) { server.remote(wrongByte(32)).manifest() }
-            assertTrue(denied.message!!.contains("401"))
+            assertEquals("Check the pairing code. (HTTP 401)", denied.message)
             val adopted = destination.synchronize(first, false, { error("unexpected download") }, {}, {})
             assertEquals(5000, adopted.adopted)
             server.pairing
@@ -116,7 +156,7 @@ class ServerTest {
             }
             assertEquals(1, requests)
             assertArrayEquals(bytes, Files.readAllBytes(reader.resolve("New #1.epub")))
-            val scan = server.scanLog()
+            val scan = server.lastLogLine()
             assertTrue(scan, scan.contains("hashed 1 (1048576 bytes)"))
             println("5000 existing books + one 1 MiB addition: ${elapsed / 1_000_000} ms; $scan")
             val again = destination.synchronize(remote.manifest(), false,
@@ -126,8 +166,7 @@ class ServerTest {
     }
 
     @Test(timeout = 120_000) fun thousandChangesSurviveAnInterruptedUpdate() {
-        val configured = System.getenv("SYNANC_TEST_SERVER")
-        assumeNotNull(configured)
+        val exe = serverExecutable()
         val library = temp.newFolder("source").toPath()
         val reader = temp.newFolder("reader").toPath()
         val state = temp.newFolder("state").toPath()
@@ -139,7 +178,7 @@ class ServerTest {
         Files.createDirectories(reader.resolve(note).parent)
         reader.resolve(note).toFile().writeText("reader annotation")
         library.resolve(".synancignore").toFile().writeText("*.tmp\n")
-        Server(requireNotNull(configured), library, state).use { server ->
+        Server(exe, library, state).use { server ->
             val remote = server.remote()
             val first = destination.synchronize(remote.manifest(), false, { error("unexpected download") }, {}, {})
             assertEquals(Counts(adopted = 5000), first)
@@ -176,6 +215,7 @@ class ServerTest {
                 }, {}, {})
             }
             assertTrue("After ${completed.size} transfers: $failure", failure.message!!.contains("409"))
+            assertTrue(server.lastLogLine().contains(stale))
             assertTrue(completed.size >= 400)
             assertEquals("book 4-50".padEnd(4096, '.'), reader.resolve(stale).toFile().readText())
             assertFalse(Files.exists(stage.resolve("partial")))

@@ -201,7 +201,8 @@ impl Catalog {
         let file = open_relative(&self.directory, &source.relative)?;
         ensure!(
             file_stamp(&file.metadata()?) == source.stamp,
-            "book changed since scan"
+            "metadata changed since the scan for {:?}",
+            source.relative
         );
         Ok(Some(file))
     }
@@ -246,7 +247,9 @@ fn load_ignore(root: &Path, directory: &File) -> Result<Gitignore> {
         metadata => ensure!(metadata?.is_file(), ".synancignore must be a regular file"),
     }
     let mut text = String::new();
-    open_relative(directory, name)?.read_to_string(&mut text)?;
+    open_relative(directory, name)?
+        .read_to_string(&mut text)
+        .context("reading .synancignore")?;
     let mut rules = GitignoreBuilder::new("");
     for (i, line) in text.lines().enumerate() {
         rules
@@ -305,7 +308,7 @@ fn hash_file(mut file: File, path: &str, size: u64, stamp: &str) -> Result<Strin
         "file changed: {path}"
     );
     let mut hash = Sha256::new();
-    let bytes_read = io::copy(&mut file, &mut hash)?;
+    let bytes_read = io::copy(&mut file, &mut hash).with_context(|| format!("hashing {path:?}"))?;
     ensure!(
         bytes_read == size && file_stamp(&file.metadata()?) == stamp,
         "file changed while hashing: {path}"
@@ -337,7 +340,9 @@ fn open_relative(root: &File, relative: &Path) -> Result<File> {
         if components.peek().is_some() {
             flags |= OFlags::DIRECTORY;
         }
-        file = openat(&file, name, flags, Mode::empty())?.into();
+        file = openat(&file, name, flags, Mode::empty())
+            .with_context(|| format!("opening {relative:?}"))?
+            .into();
     }
     ensure!(
         file.metadata()?.is_file(),
