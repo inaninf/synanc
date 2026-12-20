@@ -69,7 +69,7 @@ private fun childPath(parent: Path, name: String): Path {
     return child
 }
 
-internal fun directory(parent: Path, name: String): Path {
+internal fun ensureDirectory(parent: Path, name: String): Path {
     val child = childPath(parent, name)
     val attrs = attributes(child)
     if (attrs == null) Files.createDirectory(child)
@@ -77,12 +77,12 @@ internal fun directory(parent: Path, name: String): Path {
     return child
 }
 
-private fun destination(root: Path, path: String, createParents: Boolean): Path {
+private fun Destination.resolveBook(path: String, createParents: Boolean = false): Path {
     var parent = root
     val parts = components(path)
     for (name in parts.dropLast(1)) {
         if (createParents) {
-            parent = directory(parent, name)
+            parent = ensureDirectory(parent, name)
         } else {
             parent = childPath(parent, name)
             val attrs = attributes(parent)
@@ -92,11 +92,13 @@ private fun destination(root: Path, path: String, createParents: Boolean): Path 
     return childPath(parent, parts.last())
 }
 
-private fun validate(manifest: Manifest, stage: Path, key: (String) -> String): Map<String, String> {
+private class ManifestPaths(val files: Map<String, String>, val ignored: Set<String>)
+
+private fun validatePaths(manifest: Manifest, stage: Path, key: (String) -> String): ManifestPaths {
     val names = HashMap<String, String>()
     val files = HashMap<String, String>()
     val directories = HashSet<String>()
-    val preserved = manifest.ignored.mapTo(HashSet(), key)
+    val ignored = manifest.ignored.mapTo(HashSet(), key)
     for (book in manifest.files) {
         val parts = components(book.path)
         require(key(parts.first()) != key(stage.fileName.toString())) { "Reserved staging directory" }
@@ -107,7 +109,7 @@ private fun validate(manifest: Manifest, stage: Path, key: (String) -> String): 
             val spelling = key(prefix)
             val prior = names.put(spelling, prefix)
             require(prior == null || prior == prefix) { "Paths differ only in case: $prior and $prefix" }
-            require(spelling !in preserved) { "Ignored path overlaps $prefix" }
+            require(spelling !in ignored) { "Ignored path overlaps $prefix" }
             if (prefix == book.path) {
                 require(files.put(spelling, prefix) == null && spelling !in directories) { "Conflicting path: $prefix" }
             } else {
@@ -116,7 +118,7 @@ private fun validate(manifest: Manifest, stage: Path, key: (String) -> String): 
             }
         }
     }
-    return files
+    return ManifestPaths(files, ignored)
 }
 
 internal fun hex(bytes: ByteArray): String {
@@ -129,12 +131,12 @@ internal fun hex(bytes: ByteArray): String {
     }
 }
 
-private fun matches(
+private fun verifyContents(
     input: InputStream,
-    output: OutputStream?,
     book: Book,
     buffer: ByteArray,
     checkRunning: () -> Unit,
+    copyTo: OutputStream? = null,
 ): Boolean {
     val digest = MessageDigest.getInstance("SHA-256")
     var total = 0L
@@ -145,7 +147,7 @@ private fun matches(
         total += count
         if (total > book.size) return false
         digest.update(buffer, 0, count)
-        output?.write(buffer, 0, count)
+        copyTo?.write(buffer, 0, count)
     }
     return total == book.size && hex(digest.digest()) == book.sha256
 }
@@ -156,14 +158,14 @@ internal class Destination(val root: Path, val stage: Path, val records: Records
 
 private fun Destination.recoverMove(verified: (Path, Book) -> Boolean): Book? {
     val move = records.pendingMove ?: return null
-    val source = destination(root, move.from, false)
+    val source = resolveBook(move.from)
     var recovered: Book? = null
     if (verified(source, move.book)) {
         // After forget(), even an identical copy at the old name belongs to the reader.
         records.restoreInvalidated(move.book.copy(path = move.from))
     } else {
         // A reader app may have reused the old name after the move.
-        val target = destination(root, move.book.path, false)
+        val target = resolveBook(move.book.path)
         if (verified(target, move.book)) {
             records.record(move.book)
             recovered = move.book
@@ -172,6 +174,18 @@ private fun Destination.recoverMove(verified: (Path, Book) -> Boolean): Book? {
     }
     records.pendingMove = null
     return recovered
+}
+
+private fun Destination.deleteRetiredCopy(path: String, newSpelling: String?): Boolean {
+    val target = resolveBook(path)
+    val attrs = attributes(target) ?: return false
+    require(attrs.isRegularFile) { "Managed path is no longer a file: $target" }
+    // A case-only rename may still refer to the same file on this volume.
+    if (newSpelling != null && Files.isSameFile(target, resolveBook(newSpelling))) return false
+
+    records.invalidate(path)
+    Files.delete(target)
+    return true
 }
 
 internal fun Destination.synchronize(
@@ -184,35 +198,34 @@ internal fun Destination.synchronize(
     val upperStage = stage.resolveSibling(stage.fileName.toString().uppercase(Locale.ROOT))
     val foldCase = Files.exists(upperStage, NOFOLLOW_LINKS) && Files.isSameFile(upperStage, stage)
     fun key(path: String) = if (foldCase) path.uppercase(Locale.ROOT).lowercase(Locale.ROOT) else path
-    val desired = validate(manifest, stage, ::key)
+    val paths = validatePaths(manifest, stage, ::key)
     val counts = Counts()
     val buffer = ByteArray(128 * 1024)
     fun verified(path: Path, book: Book, attrs: BasicFileAttributes? = attributes(path)): Boolean {
         if (attrs == null) return false
         require(attrs.isRegularFile) { "Expected a regular file at $path" }
         return attrs.size() == book.size && Files.newInputStream(path, NOFOLLOW_LINKS).use {
-            matches(it, null, book, buffer, checkRunning)
+            verifyContents(it, book, buffer, checkRunning)
         }
     }
 
     checkRunning()
     val recovered = recoverMove { path, book -> verified(path, book) }
     if (recovered != null && recovered in manifest.files) counts.adopted++
-    val previous = records.entries().toMutableMap()
-    val ignored = manifest.ignored.mapTo(HashSet(), ::key)
-    val retired = HashMap<String, ArrayDeque<String>>()
-    for ((path, digest) in previous) {
+    val unmatched = records.entries().toMutableMap()
+    val moveSources = HashMap<String, ArrayDeque<String>>()
+    for ((path, digest) in unmatched) {
         val name = key(path)
-        if (name !in desired && name !in ignored && digest.isNotEmpty()) {
-            retired.getOrPut(digest) { ArrayDeque() }.add(path)
+        if (name !in paths.files && name !in paths.ignored && digest.isNotEmpty()) {
+            moveSources.getOrPut(digest) { ArrayDeque() }.add(path)
         }
     }
     fun takeMoveSource(book: Book): String? {
-        val candidates = retired[book.sha256] ?: return null
+        val candidates = moveSources[book.sha256] ?: return null
         while (candidates.isNotEmpty()) {
             checkRunning()
             val from = candidates.removeFirst()
-            if (verified(destination(root, from, createParents = false), book)) return from
+            if (verified(resolveBook(from), book)) return from
         }
         return null
     }
@@ -222,11 +235,11 @@ internal fun Destination.synchronize(
     Files.deleteIfExists(partial)
     for ((index, book) in manifest.files.withIndex()) {
         checkRunning()
-        val indexedDigest = previous.remove(book.path)
+        val indexedDigest = unmatched.remove(book.path)
         val indexMatches = indexedDigest == book.sha256
         if (!verifyAll && indexMatches) continue
         progress(Progress(index + 1, book.path))
-        val target = destination(root, book.path, true)
+        val target = resolveBook(book.path, createParents = true)
         val attrs = attributes(target)
         if (verified(target, book, attrs)) {
             if (!indexMatches) {
@@ -246,12 +259,12 @@ internal fun Destination.synchronize(
             }
         }
         try {
-            val verified = openBlob(book).use { input ->
+            val downloadMatches = openBlob(book).use { input ->
                 Files.newOutputStream(partial, CREATE_NEW, WRITE).use { output ->
-                    matches(input, output, book, buffer, checkRunning)
+                    verifyContents(input, book, buffer, checkRunning, copyTo = output)
                 }
             }
-            check(verified) { "Downloaded content did not match ${book.path}. Run sync again." }
+            check(downloadMatches) { "Downloaded content did not match ${book.path}. Run sync again." }
             checkRunning()
             // A crash after the rename must not leave the old digest trusted.
             if (indexedDigest != null && !indexMatches) records.invalidate(book.path)
@@ -266,8 +279,8 @@ internal fun Destination.synchronize(
     for ((index, move) in moves.withIndex()) {
         checkRunning()
         progress(Progress(index + 1, move.book.path, moves.size))
-        val source = destination(root, move.from, false)
-        val target = destination(root, move.book.path, false)
+        val source = resolveBook(move.from)
+        val target = resolveBook(move.book.path)
         check(attributes(target) == null) { "Reader file appeared at $target. Run sync again." }
         // Other downloads may have taken minutes. An edit can preserve size and timestamp.
         check(verified(source, move.book)) { "Reader file changed at $source. Run sync again." }
@@ -278,23 +291,15 @@ internal fun Destination.synchronize(
         records.record(move.book)
         records.forget(move.from)
         records.pendingMove = null
-        previous.remove(move.from)
+        unmatched.remove(move.from)
         counts.moved++
     }
-    for (path in previous.keys) {
+    for (path in unmatched.keys) {
         checkRunning()
-        if (key(path) !in ignored) {
-            val target = destination(root, path, false)
-            val attrs = attributes(target)
-            if (attrs != null) {
-                require(attrs.isRegularFile) { "Managed path is no longer a file: $target" }
-                val renamed = desired[key(path)]
-                if (renamed == null || !Files.isSameFile(target, destination(root, renamed, false))) {
-                    records.invalidate(path)
-                    Files.delete(target)
-                    counts.removed++
-                }
-            }
+        val name = key(path)
+        if (name !in paths.ignored) {
+            val deleted = deleteRetiredCopy(path, newSpelling = paths.files[name])
+            if (deleted) counts.removed++
         }
         records.forget(path)
     }

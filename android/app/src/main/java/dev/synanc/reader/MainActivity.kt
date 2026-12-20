@@ -165,7 +165,7 @@ class MainActivity : Activity() {
                     val manifest = remote.manifest()
                     checkRunning()
                     var root = selected.toPath().toRealPath()
-                    for (part in parts) root = directory(root, part)
+                    for (part in parts) root = ensureDirectory(root, part)
                     var lastUpdate = 0L
                     val counts = Index(applicationContext).use { index ->
                         val destination = index.bind(root, manifest.library)
