@@ -114,6 +114,35 @@ The tests cover a 5,000-file first sync on an empty reader, rebuilding the index
 card, a one-book addition and an interrupted 1,000-file update with nested additions, moves,
 edits and removals. They check that a retry after a server restart only fetches unfinished work.
 
-These tests use a temporary reader directory and an in-memory index. Use the installed app to
-check Android storage permissions, cancellation when leaving the app and the SQLite index
-across app restarts.
+The host tests use temporary directories, a real SQLite catalog on the server and an in-memory
+index on the reader. They interrupt transfers and index writes, including recovery of an
+interrupted move. Android permissions, cancellation when leaving the app and SQLite persistence
+on the reader still need an installed app.
+
+### Exercise more sync histories
+
+The default tests generate 32 Rust catalog histories and 64 Kotlin reader histories. Each history
+applies several batches of changes to one library. The tests check the files and transfers against
+an independent model after each batch. The loopback suite also runs four reader histories over HTTPS.
+
+To run a longer sample from the repository root, choose a positive case count.
+
+```sh
+SYNANC_TEST_CASES=2000 cargo test --locked --test catalog_history
+SYNANC_TEST_CASES=2000 ./android/gradlew -p android testDebugUnitTest --tests '*.HistoryTest'
+```
+
+To replay a failure, use the same revision and set `SYNANC_TEST_SEED` to the reported number.
+With no case count, this runs one history. The Rust and Kotlin generators use separate sequences.
+The last command replays a reader history against the release server built above.
+
+```sh
+SYNANC_TEST_SEED=48 cargo test --locked --test catalog_history
+SYNANC_TEST_SEED=25 ./android/gradlew -p android testDebugUnitTest --tests '*.HistoryTest'
+SYNANC_TEST_SEED=25 SYNANC_TEST_SERVER="$PWD/target/release/synanc" \
+    ./android/gradlew -p android testDebugUnitTest --tests '*.ServerTest.generatedHistoriesOverHttps'
+```
+
+The seed reproduces the edits. Filesystem timing can still vary between runs. For a failed reader
+assertion, `HistoryTest` also tries removing batches and reports a shorter history if the same
+assertion fails with the same message.

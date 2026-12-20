@@ -107,7 +107,31 @@ private fun requiredTransfers(
     return downloads.sorted()
 }
 
-private class Reader(private val root: Path) {
+private class Laptop(private val root: Path, val remote: Remote) {
+    private var source = emptyMap<String, String>()
+    private val known = mutableSetOf<String>()
+
+    fun update(batch: Batch) {
+        for (name in source.keys - batch.source.keys) put(root, name, null)
+        for ((name, text) in batch.source) {
+            if (source[name] != text) put(root, name, text)
+        }
+        source = batch.source
+        put(root, ".synancignore", batch.ignored.joinToString("\n") { "/$it" })
+    }
+
+    fun scan(expected: Manifest, withdraw: Book? = null): Manifest {
+        if (withdraw != null) put(root, withdraw.path, "unavailable")
+        val actual = remote.manifest()
+        if (withdraw != null) put(root, withdraw.path, null)
+        known.addAll(expected.files.map { it.path })
+        assertEquals(expected.files, actual.files)
+        assertEquals(known intersect expected.ignored, actual.ignored)
+        return actual
+    }
+}
+
+private class Reader(private val root: Path, private val laptop: Laptop? = null) {
     private val reader = mutableMapOf("Author/C.sdr/notes" to "annotation", "A.epub" to "one")
     private var managed = emptyMap<String, String>()
     private var records = MemoryRecords()
@@ -118,6 +142,7 @@ private class Reader(private val root: Path) {
     }
 
     fun sync(batch: Batch): Counts {
+        laptop?.update(batch)
         if (batch.freshIndex) {
             records = MemoryRecords()
             managed = emptyMap()
@@ -130,38 +155,23 @@ private class Reader(private val root: Path) {
         val wanted = batch.source - batch.ignored
         val retired = managed.keys - wanted.keys - batch.ignored
         val expected = requiredTransfers(reader, managed, retired, wanted)
-        val books = wanted.map { (name, text) -> book(name, text.toByteArray()) }
-        val manifest = Manifest("lib", books, batch.ignored)
+        val books = wanted.toSortedMap().map { (name, text) -> book(name, text.toByteArray()) }
+        val desired = Manifest("lib", books, batch.ignored)
         val fetched = mutableListOf<String>()
         fun fetch(item: Book): InputStream {
             val text = wanted.getValue(item.path)
             fetched.add(text)
-            return text.byteInputStream()
+            return laptop?.remote?.blob(item) ?: text.byteInputStream()
         }
 
-        // One entry disappears on the laptop between listing and download. Only
-        // successful downloads before that entry may have changed the card.
-        if (batch.interruptAt != null) {
-            val withdrawn = book("withdrawn", "unavailable".toByteArray())
-            val stale = books.toMutableList().apply { add(batch.interruptAt, withdrawn) }
-            val interim = reader.toMutableMap()
-            val first = Destination(root, stage, records)
-            class Withdrawn : IOException()
-            assertThrows(Withdrawn::class.java) {
-                first.synchronize(manifest.copy(files = stale), batch.recheck, { item ->
-                    if (item == withdrawn) throw Withdrawn()
-                    interim[item.path] = wanted.getValue(item.path)
-                    fetch(item)
-                }, {}, {})
-            }
-            assertEquals(interim, readerFiles(root))
-        }
+        if (batch.interruptAt != null) interrupt(batch, desired, batch.interruptAt, ::fetch)
 
         for (name in retired) reader.remove(name)
         reader.putAll(wanted)
         managed = wanted
         val completed = fetched.size
         val destination = Destination(root, stage, records)
+        val manifest = laptop?.scan(desired) ?: desired
         val counts = destination.synchronize(manifest, batch.recheck, ::fetch, {}, {})
         assertEquals(expected, fetched.sorted())
         assertEquals(fetched.size, completed + counts.downloaded)
@@ -169,11 +179,52 @@ private class Reader(private val root: Path) {
         assertEquals(books.associate { it.path to it.sha256 }, records.entries())
         assertNull(records.pendingMove)
 
-        val unchanged = destination.synchronize(manifest, false, { error("Repeated download: $it") }, {}, {})
+        val again = laptop?.scan(desired) ?: desired
+        val unchanged = destination.synchronize(again, false, { error("Repeated download: $it") }, {}, {})
         assertEquals(Counts(), unchanged)
         assertEquals(reader, readerFiles(root))
         return counts.copy(downloaded = fetched.size)
     }
+
+    // One entry disappears between listing and download. Only completed
+    // downloads before that entry may have changed the card.
+    private fun interrupt(batch: Batch, desired: Manifest, position: Int, fetch: (Book) -> InputStream) {
+        val previous = desired.files.getOrNull(position - 1)
+        val withdrawn = book(previous?.path.orEmpty() + "!withdrawn", "unavailable".toByteArray())
+        val stale = desired.copy(files = desired.files.toMutableList().apply { add(position, withdrawn) })
+        val attempt = laptop?.scan(stale, withdrawn) ?: stale
+        val interim = reader.toMutableMap()
+        val first = Destination(root, stage, records)
+        var requested = false
+        val failure = assertThrows(IOException::class.java) {
+            first.synchronize(attempt, batch.recheck, { item ->
+                if (item == withdrawn) {
+                    requested = true
+                    if (laptop == null) throw IOException("Withdrawn")
+                    laptop.remote.blob(item).use { throw AssertionError("Served a withdrawn book") }
+                }
+                interim[item.path] = batch.source.getValue(item.path)
+                fetch(item)
+            }, {}, {})
+        }
+        assertTrue(requested)
+        if (laptop != null) assertTrue(failure.message.orEmpty().contains("HTTP 409"))
+        assertEquals(interim, readerFiles(root))
+    }
+}
+
+internal fun checkServerHistory(seed: Int, root: Path, source: Path, remote: Remote): Int {
+    val reader = Reader(root, Laptop(source, remote))
+    val batches = history(seed)
+    for ((step, batch) in batches.withIndex()) {
+        try {
+            reader.sync(batch)
+        } catch (failure: Throwable) {
+            val trace = batches.take(step + 1).joinToString("\n")
+            throw AssertionError("SYNANC_TEST_SEED=$seed step $step\n$trace", failure)
+        }
+    }
+    return batches.count { it.interruptAt != null }
 }
 
 // Batches are snapshots. Dropping an earlier batch always leaves a legal history.

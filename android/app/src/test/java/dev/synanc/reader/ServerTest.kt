@@ -185,6 +185,22 @@ class ServerTest {
         }
     }
 
+    @Test(timeout = 120_000) fun generatedHistoriesOverHttps() {
+        val exe = serverExecutable()
+        val seed = System.getenv("SYNANC_TEST_SEED")?.toInt()
+        val seeds = if (seed == null) listOf(0, 1, 25, 48) else listOf(seed)
+        var conflicts = 0
+        for (case in seeds) {
+            val library = temp.newFolder("source-$case").toPath()
+            val state = temp.newFolder("state-$case").toPath()
+            val reader = temp.newFolder("reader-$case").toPath()
+            Server(exe, library, state).use { server ->
+                conflicts += checkServerHistory(case, reader, library, server.remote())
+            }
+        }
+        println("Checked HTTPS histories $seeds with $conflicts withdrawn books")
+    }
+
     @Test(timeout = 120_000) fun pairedReaderAdoptsThenPullsOneAdditionAfterServerRestart() {
         val exe = serverExecutable()
         val library = temp.newFolder("source").toPath()
