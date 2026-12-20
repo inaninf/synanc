@@ -114,6 +114,7 @@ async fn main() -> Result<()> {
     let mut catalog = Catalog::open(&root, db)?;
     eprintln!("Indexing the library. The first pass reads each source file.");
     manifest(&mut catalog)?;
+
     let listener = TcpListener::bind(args.listen)
         .await
         .context("binding HTTPS listener")?;
@@ -121,6 +122,7 @@ async fn main() -> Result<()> {
     if args.show_pairing {
         println!("{}", identity.pairing_code);
     }
+
     let service = Arc::new(Service {
         catalog: Mutex::new(catalog),
         authorization: identity.authorization,
@@ -156,16 +158,13 @@ async fn main() -> Result<()> {
 }
 
 fn full(status: StatusCode, data: impl Into<Bytes>, mime: &'static str) -> Response<Body> {
+    let body = Full::new(data.into()).map_err(|never| match never {});
     Response::builder()
         .status(status)
         .header(CONTENT_TYPE, mime)
         .header(CACHE_CONTROL, "no-store")
-        .body(
-            Full::new(data.into())
-                .map_err(|never| match never {})
-                .boxed_unsync(),
-        )
-        .unwrap()
+        .body(body.boxed_unsync())
+        .expect("the response uses valid status codes and static headers")
 }
 
 fn error(status: StatusCode) -> Response<Body> {
@@ -191,9 +190,20 @@ async fn serve(
     if req.method() != Method::GET {
         return Ok(error(StatusCode::METHOD_NOT_ALLOWED));
     }
+
     let path = req.uri().path().to_owned();
-    let response = tokio::task::spawn_blocking(move || -> Result<Response<Body>> {
-        let mut catalog = service
+    match tokio::task::spawn_blocking(move || service.get(&path)).await {
+        Ok(Ok(response)) => Ok(response),
+        failed => {
+            eprintln!("Request failed: {failed:?}");
+            Ok(error(StatusCode::SERVICE_UNAVAILABLE))
+        }
+    }
+}
+
+impl Service {
+    fn get(&self, path: &str) -> Result<Response<Body>> {
+        let mut catalog = self
             .catalog
             .lock()
             .map_err(|_| anyhow::anyhow!("catalog lock poisoned"))?;
@@ -204,6 +214,7 @@ async fn serve(
                 "application/json",
             ));
         }
+
         let Some(digest) = path.strip_prefix("/v1/blobs/") else {
             return Ok(error(StatusCode::NOT_FOUND));
         };
@@ -222,13 +233,5 @@ async fn serve(
             .header(CONTENT_LENGTH, size)
             .header(CACHE_CONTROL, "no-store")
             .body(StreamBody::new(stream.map_ok(Frame::data)).boxed_unsync())?)
-    })
-    .await;
-    match response {
-        Ok(Ok(response)) => Ok(response),
-        failed => {
-            eprintln!("Request failed: {failed:?}");
-            Ok(error(StatusCode::SERVICE_UNAVAILABLE))
-        }
     }
 }
