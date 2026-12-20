@@ -98,6 +98,31 @@ class SyncTest {
         assertEquals("copy", root.resolve(item.path).toFile().readText())
     }
 
+    @Test fun ordinarySyncTrustsTheIndexUntilRecheck() {
+        val library = mapOf("edited.epub" to "one", "missing.epub" to "other")
+        val books = library.map { (name, text) -> book(name, text.toByteArray()) }
+        val manifest = Manifest("lib", books, emptySet())
+        val requested = mutableListOf<String>()
+        fun download(item: Book): InputStream {
+            requested.add(item.path)
+            return library.getValue(item.path).byteInputStream()
+        }
+        destination.synchronize(manifest, false, ::download, {}, {})
+        requested.clear()
+        root.resolve("edited.epub").toFile().writeText("two")
+        Files.delete(root.resolve("missing.epub"))
+
+        val ordinary = destination.synchronize(manifest, false, ::download, {}, {})
+        assertEquals(Counts(), ordinary)
+        assertTrue(requested.isEmpty())
+        assertEquals(mapOf("edited.epub" to "two"), readerFiles(root))
+
+        val recheck = destination.synchronize(manifest, true, ::download, {}, {})
+        assertEquals(Counts(downloaded = 2), recheck)
+        assertEquals(library.keys, requested.toSet())
+        assertEquals(library, readerFiles(root))
+    }
+
     @Test fun retryRepairsMissingBookWithoutAnotherRecheck() = checkRepairRetry(existing = null)
 
     @Test fun retryRepairsSameSizeEditWithoutAnotherRecheck() = checkRepairRetry(existing = "bad!")
