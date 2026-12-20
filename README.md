@@ -89,9 +89,9 @@ cargo build --release --locked
 SYNANC_TEST_SERVER="$PWD/target/release/synanc" ./android/gradlew -p android testDebugUnitTest
 ```
 
-The tests cover a 5,000-file adoption, a one-book addition and an interrupted 1,000-file update
-with nested additions, moves, edits and removals. One test stops the server between downloads
-and checks that the reader fetches only the unfinished work after restart.
+The tests cover a 5,000-file first sync on an empty reader, rebuilding the index from a surviving
+card, a one-book addition and an interrupted 1,000-file update with nested additions, moves,
+edits and removals. They check that a retry after a server restart only fetches unfinished work.
 
 These tests use a temporary reader directory and an in-memory index. Use the installed app to
 check Android storage permissions, cancellation when leaving the app and the SQLite index

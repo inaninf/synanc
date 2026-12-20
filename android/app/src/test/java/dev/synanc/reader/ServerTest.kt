@@ -7,6 +7,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.Closeable
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.net.Proxy
 import java.net.URL
 import java.nio.file.Files
@@ -66,14 +67,12 @@ class ServerTest {
         return requireNotNull(configured)
     }
 
-    private fun populate(library: Path, reader: Path) {
+    private fun populate(vararg roots: Path) {
         for (d in 0 until 50) {
-            val src = Files.createDirectory(library.resolve("Author $d"))
-            val dst = Files.createDirectory(reader.resolve("Author $d"))
+            val folders = roots.map { Files.createDirectory(it.resolve("Author $d")) }
             for (i in 0 until 100) {
                 val data = "book $d-$i".padEnd(4096, '.')
-                src.resolve("Title $i.epub").toFile().writeText(data)
-                dst.resolve("Title $i.epub").toFile().writeText(data)
+                for (folder in folders) folder.resolve("Title $i.epub").toFile().writeText(data)
             }
         }
     }
@@ -162,6 +161,85 @@ class ServerTest {
             val again = destination.synchronize(remote.manifest(), false,
                 { error("unexpected download") }, {}, {})
             assertEquals(Counts(), again)
+        }
+    }
+
+    @Test(timeout = 120_000) fun emptyReaderResumesWithoutRepeatingCompletedDownloads() {
+        val exe = serverExecutable()
+        val library = temp.newFolder("source").toPath()
+        val state = temp.newFolder("state").toPath()
+        val reader = temp.newFolder("reader").toPath()
+        val stage = Files.createTempDirectory(reader, ".synanc-")
+        val records = MemoryRecords()
+        val requested = mutableSetOf<String>()
+        populate(library)
+
+        val pairing = Server(exe, library, state).use { server ->
+            val remote = server.remote()
+            val first = Destination(reader, stage, records)
+            assertThrows(InterruptedIOException::class.java) {
+                first.synchronize(remote.manifest(), false, { book ->
+                    if (requested.size == 1500) throw InterruptedIOException("Interrupted initial sync")
+                    assertTrue("Repeated download: ${book.path}", requested.add(book.path))
+                    remote.blob(book)
+                }, {}, {})
+            }
+            assertEquals(1500, requested.size)
+            assertEquals(requested, records.entries().keys)
+            assertEquals(requested, fileNames(reader))
+            server.pairing
+        }
+
+        Server(exe, library, state).use { server ->
+            val remote = server.remote(pairing)
+            val retry = Destination(reader, stage, records)
+            val result = retry.synchronize(remote.manifest(), false, { book ->
+                assertTrue("Repeated download: ${book.path}", requested.add(book.path))
+                remote.blob(book)
+            }, {}, {})
+            assertEquals(Counts(downloaded = 3500), result)
+            assertEquals(fileNames(library), requested)
+            assertEquals(requested, records.entries().keys)
+            assertEquals(requested, fileNames(reader))
+            assertContents(library, reader, requested)
+        }
+    }
+
+    @Test(timeout = 120_000) fun replacementReaderRebuildsItsIndexFromASurvivingCard() {
+        val exe = serverExecutable()
+        val library = temp.newFolder("source").toPath()
+        val card = temp.newFolder("card").toPath()
+        val state = temp.newFolder("state").toPath()
+        populate(library, card)
+        val missing = "Author 0/Title 2.epub"
+        val revised = "Author 0/Title 3.epub"
+        val retired = "Author 0/Title 4.epub"
+        val note = "Author 0/Title 4.sdr/notes.txt"
+        Files.delete(card.resolve(missing))
+        library.resolve(revised).toFile().writeText("corrected edition".padEnd(4096, '.'))
+        Files.delete(library.resolve(retired))
+        Files.createDirectories(card.resolve(note).parent)
+        card.resolve(note).toFile().writeText("reader annotation")
+
+        Server(exe, library, state).use { server ->
+            val remote = server.remote()
+            val records = MemoryRecords()
+            val fresh = Destination(card, Files.createTempDirectory(card, ".synanc-"), records)
+            val requested = mutableListOf<String>()
+            val result = fresh.synchronize(remote.manifest(), false, { book ->
+                requested.add(book.path)
+                remote.blob(book)
+            }, {}, {})
+            assertEquals(Counts(adopted = 4997, downloaded = 2), result)
+            assertEquals(setOf(missing, revised), requested.toSet())
+            val again = fresh.synchronize(remote.manifest(), false, { error("unexpected download") }, {}, {})
+            assertEquals(Counts(), again)
+            val expected = fileNames(library)
+            assertEquals(expected, records.entries().keys)
+            assertEquals(expected + retired + note, fileNames(card))
+            assertContents(library, card, expected)
+            assertEquals("book 0-4".padEnd(4096, '.'), card.resolve(retired).toFile().readText())
+            assertEquals("reader annotation", card.resolve(note).toFile().readText())
         }
     }
 
@@ -290,13 +368,17 @@ class ServerTest {
             assertEquals(5300, expected.size)
             assertEquals(expected + note, fileNames(reader))
             assertEquals(expected, records.entries().keys)
-            for (path in expected) {
-                val bytes = Files.readAllBytes(library.resolve(path))
-                assertArrayEquals(path, bytes, Files.readAllBytes(reader.resolve(path)))
-            }
+            assertContents(library, reader, expected)
             assertEquals("reader annotation", reader.resolve(note).toFile().readText())
             val again = retry.synchronize(remote.manifest(), false, { error("unexpected download") }, {}, {})
             assertEquals(Counts(), again)
+        }
+    }
+
+    private fun assertContents(library: Path, reader: Path, expected: Set<String>) {
+        for (path in expected) {
+            val bytes = Files.readAllBytes(library.resolve(path))
+            assertArrayEquals(path, bytes, Files.readAllBytes(reader.resolve(path)))
         }
     }
 
