@@ -22,9 +22,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
-use synanc::Catalog;
+use synanc::{Catalog, Manifest};
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
+use tokio_rustls::TlsAcceptor;
 use tokio_util::io::ReaderStream;
 
 const MAX_CONNECTIONS: usize = 32;
@@ -56,6 +57,8 @@ type Body = UnsyncBoxBody<Bytes, io::Error>;
 struct Service {
     catalog: Mutex<Catalog>,
     authorization: String,
+    // No other server may rotate the token while requests can still use this copy.
+    _pairing_lock: File,
 }
 
 fn default_state_dir() -> Result<PathBuf> {
@@ -93,7 +96,6 @@ fn prepare_state(state: &Path, library: &Path, pairing: Pairing) -> Result<(File
         !state.canonicalize()?.starts_with(library),
         "state directory must be outside the library"
     );
-    // Servers keep the token in memory. A rotation must exclude even servers on other ports.
     let lock = open_private_file(&state.join("server.lock"))?;
     let path = state.join("synanc.sqlite3");
     match pairing {
@@ -113,10 +115,9 @@ fn prepare_state(state: &Path, library: &Path, pairing: Pairing) -> Result<(File
     Ok((lock, path))
 }
 
-fn manifest(catalog: &mut Catalog) -> Result<Vec<u8>> {
+fn scan_library(catalog: &mut Catalog) -> Result<Manifest> {
     let start = Instant::now();
     let (manifest, stats) = catalog.scan().context("scanning the library")?;
-    let json = serde_json::to_vec(&manifest)?;
     eprintln!(
         "{} files, hashed {} ({} bytes) in {:.2?}",
         manifest.files.len(),
@@ -124,7 +125,7 @@ fn manifest(catalog: &mut Catalog) -> Result<Vec<u8>> {
         stats.hashed_bytes,
         start.elapsed()
     );
-    Ok(json)
+    Ok(manifest)
 }
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
@@ -140,11 +141,11 @@ async fn main() -> Result<()> {
     } else {
         Pairing::Reuse
     };
-    let (_lock, path) = prepare_state(&state, &root, pairing)?;
-    let open_db = || Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_WRITE);
+    let (pairing_lock, db_path) = prepare_state(&state, &root, pairing)?;
+    let open_db = || Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_WRITE);
     let mut catalog = Catalog::open(&root, open_db()?)?;
     eprintln!("Indexing the library. The first pass reads each source file.");
-    manifest(&mut catalog)?;
+    scan_library(&mut catalog)?;
 
     let listener = TcpListener::bind(args.listen)
         .await
@@ -157,10 +158,16 @@ async fn main() -> Result<()> {
         println!("{}", identity.pairing_code);
     }
 
-    let service = Arc::new(Service {
+    let service = Service {
         catalog: Mutex::new(catalog),
         authorization: identity.authorization,
-    });
+        _pairing_lock: pairing_lock,
+    };
+    serve(listener, identity.tls, service).await
+}
+
+async fn serve(listener: TcpListener, tls: TlsAcceptor, service: Service) -> Result<()> {
+    let service = Arc::new(service);
     let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let mut next_limit_warning = Instant::now();
     loop {
@@ -175,7 +182,7 @@ async fn main() -> Result<()> {
         };
         // A small body can be ready while the client still owes an ACK for the headers.
         let _ = socket.set_nodelay(true);
-        let tls = identity.tls.clone();
+        let tls = tls.clone();
         let service = service.clone();
         tokio::spawn(async move {
             let _permit = permit;
@@ -190,7 +197,7 @@ async fn main() -> Result<()> {
                 .max_headers(32)
                 .serve_connection(
                     TokioIo::new(stream),
-                    service_fn(move |req| serve(service.clone(), req)),
+                    service_fn(move |req| handle_request(service.clone(), req)),
                 )
                 .await;
         });
@@ -215,7 +222,7 @@ fn error(status: StatusCode) -> Response<Body> {
     )
 }
 
-async fn serve(
+async fn handle_request(
     service: Arc<Service>,
     req: Request<Incoming>,
 ) -> Result<Response<Body>, Infallible> {
@@ -247,11 +254,10 @@ impl Service {
             .lock()
             .map_err(|_| anyhow::anyhow!("catalog lock poisoned"))?;
         if path == "/v1/manifest" {
-            return Ok(full(
-                StatusCode::OK,
-                manifest(&mut catalog)?,
-                "application/json",
-            ));
+            let manifest = scan_library(&mut catalog)?;
+            drop(catalog);
+            let json = serde_json::to_vec(&manifest)?;
+            return Ok(full(StatusCode::OK, json, "application/json"));
         }
 
         let Some(digest) = path.strip_prefix("/v1/blobs/") else {
