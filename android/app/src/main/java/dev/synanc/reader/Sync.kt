@@ -21,8 +21,10 @@ internal data class PendingMove(val from: String, val book: Book)
 
 internal interface Records {
     var pendingMove: PendingMove?
+    // An empty digest keeps the path managed but forces verification before reuse.
     fun entries(): Map<String, String>
     fun invalidate(path: String)
+    fun restoreInvalidated(book: Book)
     fun record(book: Book)
     fun forget(path: String)
 }
@@ -156,8 +158,11 @@ private fun Destination.recoverMove(verified: (Path, Book) -> Boolean): Book? {
     val move = records.pendingMove ?: return null
     val source = destination(root, move.from, false)
     var recovered: Book? = null
-    // A reader app may have reused the old name after the move.
-    if (!verified(source, move.book)) {
+    if (verified(source, move.book)) {
+        // After forget(), even an identical copy at the old name belongs to the reader.
+        records.restoreInvalidated(move.book.copy(path = move.from))
+    } else {
+        // A reader app may have reused the old name after the move.
         val target = destination(root, move.book.path, false)
         if (verified(target, move.book)) {
             records.record(move.book)
@@ -202,6 +207,16 @@ internal fun Destination.synchronize(
             retired.getOrPut(digest) { ArrayDeque() }.add(path)
         }
     }
+    fun takeMoveSource(book: Book): String? {
+        val candidates = retired[book.sha256] ?: return null
+        while (candidates.isNotEmpty()) {
+            checkRunning()
+            val from = candidates.removeFirst()
+            if (verified(destination(root, from, createParents = false), book)) return from
+        }
+        return null
+    }
+
     val moves = mutableListOf<PendingMove>()
     val partial = stage.resolve("partial")
     Files.deleteIfExists(partial)
@@ -224,8 +239,8 @@ internal fun Destination.synchronize(
             // Remember the mismatch even if the download fails and the next sync skips rechecking.
             records.invalidate(book.path)
         } else if (indexedDigest == null && attrs == null) {
-            val from = retired[book.sha256]?.removeFirstOrNull()
-            if (from != null && verified(destination(root, from, false), book)) {
+            val from = takeMoveSource(book)
+            if (from != null) {
                 moves.add(PendingMove(from, book))
                 continue
             }
@@ -257,8 +272,8 @@ internal fun Destination.synchronize(
         // Other downloads may have taken minutes. An edit can preserve size and timestamp.
         check(verified(source, move.book)) { "Reader file changed at $source. Run sync again." }
         checkRunning()
-        records.invalidate(move.from)
         records.pendingMove = move
+        records.invalidate(move.from)
         Files.move(source, target)
         records.record(move.book)
         records.forget(move.from)

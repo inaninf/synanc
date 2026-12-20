@@ -18,6 +18,7 @@ internal class MemoryRecords : Records {
     private val files = HashMap<String, String>()
     override fun entries(): Map<String, String> = files.toMap()
     override fun invalidate(path: String) { files[path] = "" }
+    override fun restoreInvalidated(book: Book) { files.replace(book.path, "", book.sha256) }
     override fun record(book: Book) { files[book.path] = book.sha256 }
     override fun forget(path: String) { files.remove(path) }
 }
@@ -225,6 +226,21 @@ class SyncTest {
         assertEquals(renamed.associate { it.path to it.sha256 }, records.entries())
     }
 
+    @Test fun moveTriesOtherCopiesWhenTheFirstCandidatesAreStale() {
+        val moved = book("Shelf/new.epub", "copy".toByteArray())
+        for (path in listOf("a.epub", "b.epub", "c.epub")) records.record(moved.copy(path = path))
+        val (missing, changed, intact) = records.entries().keys.toList()
+        root.resolve(changed).toFile().writeText("edit")
+        root.resolve(intact).toFile().writeText("copy")
+
+        val manifest = Manifest("lib", listOf(moved), emptySet())
+        val result = destination.synchronize(manifest, false, { error("unexpected download") }, {}, {})
+        assertEquals(Counts(moved = 1, removed = 1), result)
+        assertEquals("copy", root.resolve(moved.path).toFile().readText())
+        for (path in listOf(missing, changed, intact)) assertFalse(Files.exists(root.resolve(path)))
+        assertEquals(mapOf(moved.path to moved.sha256), records.entries())
+    }
+
     @Test fun aReaderFileCreatedDuringDownloadCannotBeOverwrittenByAPendingMove() {
         val old = book("old.epub", "one".toByteArray())
         val moved = old.copy(path = "new.epub")
@@ -323,6 +339,44 @@ class SyncTest {
         assertTrue(records.entries().isEmpty())
     }
 
+    @Test fun failedMoveJournalWriteKeepsTheSourceAvailableForRetry() {
+        val old = book("old.epub", "one".toByteArray())
+        val moved = old.copy(path = "new.epub")
+        root.resolve(old.path).toFile().writeText("one")
+        records.record(old)
+        val interrupted = object : Records by records {
+            override var pendingMove: PendingMove?
+                get() = records.pendingMove
+                set(value) = throw IOException("index unavailable")
+        }
+        val manifest = Manifest("lib", listOf(moved), emptySet())
+        assertThrows(IOException::class.java) {
+            Destination(root, stage, interrupted).synchronize(manifest, false,
+                { error("unexpected download") }, {}, {})
+        }
+        val result = destination.synchronize(manifest, false, { error("unexpected download") }, {}, {})
+        assertEquals(Counts(moved = 1), result)
+        assertEquals("one", root.resolve(moved.path).toFile().readText())
+        assertFalse(Files.exists(root.resolve(old.path)))
+    }
+
+    @Test fun retryBeforeTheRenameReusesTheVerifiedSource() {
+        val old = book("old.epub", "one".toByteArray())
+        val moved = old.copy(path = "new.epub")
+        root.resolve(old.path).toFile().writeText("one")
+        records.record(old)
+        records.invalidate(old.path)
+        records.pendingMove = PendingMove(old.path, moved)
+
+        val manifest = Manifest("lib", listOf(moved), emptySet())
+        val result = destination.synchronize(manifest, false, { error("unexpected download") }, {}, {})
+        assertEquals(Counts(moved = 1), result)
+        assertFalse(Files.exists(root.resolve(old.path)))
+        assertEquals("one", root.resolve(moved.path).toFile().readText())
+        assertEquals(mapOf(moved.path to moved.sha256), records.entries())
+        assertNull(records.pendingMove)
+    }
+
     @Test fun aReplacedMoveTargetIsNotClaimedOnRecovery() {
         val moved = interruptMoveBeforeIndexWrite()
         root.resolve(moved.path).toFile().writeText("two")
@@ -342,6 +396,22 @@ class SyncTest {
         assertEquals("two", reused.readText())
         assertFalse(Files.exists(root.resolve(moved.path)))
         assertNull(records.pendingMove)
+        assertTrue(records.entries().isEmpty())
+    }
+
+    @Test fun aCompletedMoveCannotReclaimAnIdenticalReaderCopyAtTheOldPath() {
+        val moved = book("new.epub", "one".toByteArray())
+        val original = root.resolve("old.epub").toFile()
+        original.writeText("one")
+        root.resolve(moved.path).toFile().writeText("one")
+        records.record(moved)
+        // The old name was forgotten just before the app stopped.
+        records.pendingMove = PendingMove("old.epub", moved)
+
+        destination.synchronize(Manifest("lib", emptyList(), emptySet()), false,
+            { error("unexpected download") }, {}, {})
+        assertEquals("one", original.readText())
+        assertFalse(Files.exists(root.resolve(moved.path)))
         assertTrue(records.entries().isEmpty())
     }
 
