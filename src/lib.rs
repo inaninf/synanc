@@ -151,6 +151,8 @@ impl Catalog {
             let sha256 = match unseen.remove(&logical) {
                 Some(cached) if cached.stamp == stamp => cached.sha256,
                 _ => {
+                    #[cfg(target_os = "linux")]
+                    wait_for_stable_ctime(&metadata)?;
                     let source = open_relative(&self.directory, relative)?;
                     let digest = hash_file(source, &logical, size, &stamp)?;
                     tx.execute(
@@ -302,6 +304,22 @@ fn reconcile_missing_paths(
     Ok(ignored)
 }
 
+// Linux can assign the same ctime to two writes within one coarse clock tick.
+// Hash after that tick so a later same-size edit cannot reuse the cached stamp.
+#[cfg(target_os = "linux")]
+fn wait_for_stable_ctime(metadata: &Metadata) -> Result<()> {
+    use rustix::time::{ClockId::RealtimeCoarse, clock_getres, clock_gettime};
+
+    let ctime = (metadata.ctime(), metadata.ctime_nsec());
+    loop {
+        let now = clock_gettime(RealtimeCoarse);
+        if ctime != (now.tv_sec, now.tv_nsec) {
+            return Ok(());
+        }
+        std::thread::sleep(clock_getres(RealtimeCoarse).try_into()?);
+    }
+}
+
 fn hash_file(mut file: File, path: &str, size: u64, stamp: &str) -> Result<String> {
     ensure!(
         file_stamp(&file.metadata()?) == stamp,
@@ -384,6 +402,27 @@ mod tests {
             .read_to_end(&mut bytes)?;
         assert_eq!(bytes, b"second");
         assert_eq!(catalog.scan()?.1.hashed_files, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn rapid_same_size_rewrites_are_visible_on_the_next_scan() -> Result<()> {
+        let dir = tempdir()?;
+        let path = dir.path().join("book.epub");
+        let mut catalog = Catalog::open(dir.path(), Connection::open_in_memory()?)?;
+        for text in ["one", "two", "one", "two"] {
+            fs::write(&path, text)?;
+            let (manifest, _) = catalog.scan()?;
+            let digest = format!("{:x}", Sha256::digest(text));
+            assert_eq!(manifest.files[0].sha256, digest);
+            let mut contents = String::new();
+            catalog
+                .open_blob(&digest)?
+                .unwrap()
+                .read_to_string(&mut contents)?;
+            assert_eq!(contents, text);
+            assert_eq!(catalog.scan()?.1.hashed_files, 0);
+        }
         Ok(())
     }
 
