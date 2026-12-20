@@ -81,11 +81,18 @@ can be moved safely.
 
 ## Test
 
-Run `cargo test --locked` for the server. The following also exercises the Kotlin sync engine
-against the Rust server over loopback. It covers a 5,000-file adoption, a one-book addition,
-and an interrupted 1,000-file update with nested additions, moves, edits and removals.
+Run `cargo test --locked` for the server. From the repository root, run the following to test
+the Kotlin sync engine against the Rust server over loopback. No emulator is needed.
 
 ```sh
 cargo build --release --locked
 SYNANC_TEST_SERVER="$PWD/target/release/synanc" ./android/gradlew -p android testDebugUnitTest
 ```
+
+The tests cover a 5,000-file adoption, a one-book addition and an interrupted 1,000-file update
+with nested additions, moves, edits and removals. One test stops the server between downloads
+and checks that the reader fetches only the unfinished work after restart.
+
+These tests use a temporary reader directory and an in-memory index. Use the installed app to
+check Android storage permissions, cancellation when leaving the app and the SQLite index
+across app restarts.

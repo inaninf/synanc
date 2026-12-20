@@ -165,6 +165,57 @@ class ServerTest {
         }
     }
 
+    @Test(timeout = 30_000) fun serverOutageBetweenDownloadsPreservesProgressAndDefersRemoval() {
+        val exe = serverExecutable()
+        val library = temp.newFolder("source").toPath()
+        val reader = temp.newFolder("reader").toPath()
+        val state = temp.newFolder("state").toPath()
+        val stage = Files.createTempDirectory(reader, ".synanc-")
+        val records = MemoryRecords()
+        val added = "New.epub"
+        val updated = "Revised.epub"
+        val removed = "Withdrawn.epub"
+        library.resolve(updated).toFile().writeText("first edition")
+        library.resolve(removed).toFile().writeText("withdrawn")
+
+        val pairing = Server(exe, library, state).use { server ->
+            val remote = server.remote()
+            val destination = Destination(reader, stage, records)
+            destination.synchronize(remote.manifest(), false, remote::blob, {}, {})
+            library.resolve(added).toFile().writeText("new book")
+            library.resolve(updated).toFile().writeText("second edition")
+            Files.delete(library.resolve(removed))
+
+            val batch = remote.manifest()
+            assertThrows(IOException::class.java) {
+                destination.synchronize(batch, false, { book ->
+                    if (book.path == updated) server.close()
+                    remote.blob(book)
+                }, {}, {})
+            }
+            assertEquals("new book", reader.resolve(added).toFile().readText())
+            assertEquals("first edition", reader.resolve(updated).toFile().readText())
+            assertEquals("withdrawn", reader.resolve(removed).toFile().readText())
+            assertEquals(setOf(added, updated, removed), records.entries().keys)
+            assertFalse(Files.exists(stage.resolve("partial")))
+            server.pairing
+        }
+
+        library.resolve(updated).toFile().writeText("latest edition while offline")
+        Server(exe, library, state).use { server ->
+            val remote = server.remote(pairing)
+            val retry = Destination(reader, stage, records)
+            val result = retry.synchronize(remote.manifest(), false, { book ->
+                assertEquals(updated, book.path)
+                remote.blob(book)
+            }, {}, {})
+            assertEquals(Counts(downloaded = 1, removed = 1), result)
+            assertEquals("latest edition while offline", reader.resolve(updated).toFile().readText())
+            assertEquals(setOf(added, updated), fileNames(reader))
+            assertEquals(setOf(added, updated), records.entries().keys)
+        }
+    }
+
     @Test(timeout = 120_000) fun thousandChangesSurviveAnInterruptedUpdate() {
         val exe = serverExecutable()
         val library = temp.newFolder("source").toPath()

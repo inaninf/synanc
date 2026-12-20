@@ -6,7 +6,9 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.IOException
+import java.io.InputStream
 import java.io.InterruptedIOException
+import java.io.SequenceInputStream
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
@@ -63,9 +65,18 @@ class SyncTest {
         records.record(removed)
         val next = book(old.path, "new!".toByteArray())
         val manifest = Manifest("lib", listOf(next), emptySet())
-        assertThrows(IOException::class.java) {
-            destination.synchronize(manifest, false, { throw IOException("disconnected") }, {}, {})
+        val disconnected = object : InputStream() {
+            override fun read(): Int = throw IOException("disconnected")
         }
+        val failure = assertThrows(IOException::class.java) {
+            destination.synchronize(manifest, false, {
+                SequenceInputStream("ne".byteInputStream(), disconnected)
+            }, {}, {})
+        }
+        assertEquals("disconnected", failure.message)
+        assertFalse(Files.exists(stage.resolve("partial")))
+        assertEquals("old", root.resolve(old.path).toFile().readText())
+        assertTrue(Files.exists(root.resolve(removed.path)))
         assertThrows(IllegalStateException::class.java) {
             destination.synchronize(manifest, false, { "junk".byteInputStream() }, {}, {})
         }
