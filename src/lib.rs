@@ -38,6 +38,11 @@ struct SourceFile {
     stamp: String,
 }
 
+struct CachedDigest {
+    stamp: String,
+    sha256: String,
+}
+
 pub struct Catalog {
     root: PathBuf,
     directory: File,
@@ -47,30 +52,15 @@ pub struct Catalog {
 }
 
 impl Catalog {
+    /// Bind the database to this directory, rejecting a different root on subsequent opens.
     pub fn open(root: &Path, mut db: Connection) -> Result<Self> {
         let root = root.canonicalize().context("opening library directory")?;
         let directory = File::open(&root)?;
         let metadata = directory.metadata()?;
         ensure!(metadata.is_dir(), "library must be a directory");
         let tx = db.transaction()?;
-        tx.execute_batch(
-            "CREATE TABLE IF NOT EXISTS library (
-                slot INTEGER PRIMARY KEY CHECK (slot = 1),
-                id TEXT NOT NULL, root BLOB NOT NULL, inode TEXT NOT NULL, device TEXT, created TEXT
-            );
-            CREATE TABLE IF NOT EXISTS digests (
-                path TEXT PRIMARY KEY, stamp TEXT NOT NULL, sha256 TEXT NOT NULL
-            ) WITHOUT ROWID;",
-        )?;
-        for column in ["device", "created"] {
-            if !tx
-                .prepare("SELECT * FROM library")?
-                .column_names()
-                .contains(&column)
-            {
-                tx.execute(&format!("ALTER TABLE library ADD COLUMN {column} TEXT"), [])?;
-            }
-        }
+        initialize_schema(&tx)?;
+
         let root_bytes = root.as_os_str().as_encoded_bytes();
         let inode = metadata.ino().to_string();
         let device = metadata.dev().to_string();
@@ -80,6 +70,7 @@ impl Catalog {
             .ok()
             .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|time| time.as_nanos().to_string());
+
         let identity = params![root_bytes, inode, device, created];
         tx.execute(
             "INSERT OR IGNORE INTO library VALUES (1, lower(hex(randomblob(16))), ?1, ?2, ?3, ?4)",
@@ -99,6 +90,7 @@ impl Catalog {
             params![device, created],
         )?;
         tx.commit()?;
+
         Ok(Self {
             root,
             directory,
@@ -108,24 +100,18 @@ impl Catalog {
         })
     }
 
+    /// Build a manifest and update the files available through `open_blob`.
+    /// A failed scan leaves the previous digest cache and blob index in place.
     pub fn scan(&mut self) -> Result<(Manifest, ScanStats)> {
-        let check_root = || -> Result<()> {
-            let pinned = self.directory.metadata()?;
-            let live = fs::symlink_metadata(&self.root)?;
-            ensure!(
-                (live.dev(), live.ino()) == (pinned.dev(), pinned.ino()),
-                "library directory has moved or was unmounted"
-            );
-            Ok(())
-        };
-        check_root()?;
+        check_root(&self.root, &self.directory)?;
         let rules = load_ignore(&self.root, &self.directory)?;
         let tx = self.db.transaction()?;
-        let mut previous = cached_digests(&tx)?;
-        let mut paths = HashSet::new();
+        let mut unseen = cached_digests(&tx)?;
+        let mut manifest_paths = HashSet::new();
         let mut by_digest = HashMap::new();
         let mut files = Vec::new();
         let mut stats = ScanStats::default();
+
         let walker = WalkDir::new(&self.root)
             .follow_root_links(false)
             .into_iter()
@@ -133,7 +119,10 @@ impl Catalog {
                 if entry.depth() == 0 {
                     return true;
                 }
-                let relative = entry.path().strip_prefix(&self.root).unwrap();
+                let relative = entry
+                    .path()
+                    .strip_prefix(&self.root)
+                    .expect("WalkDir entries start with the library root");
                 let logical: String = relative.to_string_lossy().nfc().collect();
                 logical != ".synancignore"
                     && !rules
@@ -152,26 +141,18 @@ impl Catalog {
                 .nfc()
                 .collect();
             ensure!(
-                paths.insert(logical.clone()),
+                manifest_paths.insert(logical.clone()),
                 "duplicate book path: {logical}"
             );
+
             let metadata = entry.metadata()?;
+            let size = metadata.len();
             let stamp = file_stamp(&metadata);
-            let sha256 = match previous.remove(&logical) {
-                Some((old_stamp, digest)) if old_stamp == stamp => digest,
+            let sha256 = match unseen.remove(&logical) {
+                Some(cached) if cached.stamp == stamp => cached.sha256,
                 _ => {
-                    let mut source = open_relative(&self.directory, relative)?;
-                    ensure!(
-                        file_stamp(&source.metadata()?) == stamp,
-                        "file changed: {logical}"
-                    );
-                    let mut hash = Sha256::new();
-                    let size = io::copy(&mut source, &mut hash)?;
-                    ensure!(
-                        size == metadata.len() && file_stamp(&source.metadata()?) == stamp,
-                        "file changed while hashing: {logical}"
-                    );
-                    let digest = format!("{:x}", hash.finalize());
+                    let source = open_relative(&self.directory, relative)?;
+                    let digest = hash_file(source, &logical, size, &stamp)?;
                     tx.execute(
                         "INSERT OR REPLACE INTO digests VALUES (?1, ?2, ?3)",
                         params![logical, stamp, digest],
@@ -181,6 +162,7 @@ impl Catalog {
                     digest
                 }
             };
+
             by_digest
                 .entry(sha256.clone())
                 .or_insert_with(|| SourceFile {
@@ -189,43 +171,29 @@ impl Catalog {
                 });
             files.push(Entry {
                 path: logical,
-                size: metadata.len(),
+                size,
                 sha256,
             });
         }
-        check_root()?;
-        let mut ignored = Vec::new();
-        // A reader can miss any number of scans. Keep published names so a later
-        // ignore rule still protects copies on readers that were offline.
-        for (absent, (stamp, _)) in previous {
-            let path = Path::new(&absent);
-            if path
-                .ancestors()
-                .take_while(|p| !p.as_os_str().is_empty())
-                .any(|p| rules.matched(p, p != path).is_ignore())
-            {
-                ignored.push(absent);
-            } else if !stamp.is_empty() {
-                tx.execute(
-                    "UPDATE digests SET stamp = '', sha256 = '' WHERE path = ?1",
-                    [absent],
-                )?;
-            }
-        }
+
+        // An unmount during the walk must not look like a mass deletion.
+        check_root(&self.root, &self.directory)?;
+        let ignored = reconcile_missing_paths(&tx, &rules, unseen)?;
         tx.commit()?;
+
         self.by_digest = by_digest;
         files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
-        Ok((
-            Manifest {
-                version: 1,
-                library: self.library.clone(),
-                files,
-                ignored,
-            },
-            stats,
-        ))
+        let manifest = Manifest {
+            version: 1,
+            library: self.library.clone(),
+            files,
+            ignored,
+        };
+        Ok((manifest, stats))
     }
 
+    /// Open a file from the last successful scan. An unknown digest returns `None`.
+    /// Return an error if the file cannot be opened or its metadata no longer matches.
     pub fn open_blob(&self, digest: &str) -> Result<Option<File>> {
         let Some(source) = self.by_digest.get(digest) else {
             return Ok(None);
@@ -237,6 +205,38 @@ impl Catalog {
         );
         Ok(Some(file))
     }
+}
+
+fn initialize_schema(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS library (
+            slot INTEGER PRIMARY KEY CHECK (slot = 1),
+            id TEXT NOT NULL, root BLOB NOT NULL, inode TEXT NOT NULL, device TEXT, created TEXT
+        );
+        CREATE TABLE IF NOT EXISTS digests (
+            path TEXT PRIMARY KEY, stamp TEXT NOT NULL, sha256 TEXT NOT NULL
+        ) WITHOUT ROWID;",
+    )?;
+    for column in ["device", "created"] {
+        let present = tx
+            .prepare("SELECT * FROM library")?
+            .column_names()
+            .contains(&column);
+        if !present {
+            tx.execute(&format!("ALTER TABLE library ADD COLUMN {column} TEXT"), [])?;
+        }
+    }
+    Ok(())
+}
+
+fn check_root(root: &Path, directory: &File) -> Result<()> {
+    let pinned = directory.metadata()?;
+    let live = fs::symlink_metadata(root)?;
+    ensure!(
+        (live.dev(), live.ino()) == (pinned.dev(), pinned.ino()),
+        "library directory has moved or was unmounted"
+    );
+    Ok(())
 }
 
 fn load_ignore(root: &Path, directory: &File) -> Result<Gitignore> {
@@ -256,10 +256,61 @@ fn load_ignore(root: &Path, directory: &File) -> Result<Gitignore> {
     Ok(rules.build()?)
 }
 
-fn cached_digests(tx: &Transaction<'_>) -> Result<HashMap<String, (String, String)>> {
+fn cached_digests(tx: &Transaction<'_>) -> Result<HashMap<String, CachedDigest>> {
     let mut query = tx.prepare("SELECT path, stamp, sha256 FROM digests")?;
-    let rows = query.query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?;
+    let rows = query.query_map([], |row| {
+        let path = row.get(0)?;
+        let cached = CachedDigest {
+            stamp: row.get(1)?,
+            sha256: row.get(2)?,
+        };
+        Ok((path, cached))
+    })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+fn reconcile_missing_paths(
+    tx: &Transaction<'_>,
+    rules: &Gitignore,
+    unseen: HashMap<String, CachedDigest>,
+) -> Result<Vec<String>> {
+    let mut ignored = Vec::new();
+    for (name, cached) in unseen {
+        let path = Path::new(&name);
+        // The walk skips ignored directories even if a child has an explicit exception.
+        let excluded = path
+            .ancestors()
+            .take_while(|p| !p.as_os_str().is_empty())
+            .any(|ancestor| {
+                let is_directory = ancestor != path;
+                rules.matched(ancestor, is_directory).is_ignore()
+            });
+        if excluded {
+            ignored.push(name);
+        } else if !cached.stamp.is_empty() {
+            // An offline reader may still have this file. Keep its name so future
+            // ignore rules can protect the reader's copy.
+            tx.execute(
+                "UPDATE digests SET stamp = '', sha256 = '' WHERE path = ?1",
+                [name],
+            )?;
+        }
+    }
+    Ok(ignored)
+}
+
+fn hash_file(mut file: File, path: &str, size: u64, stamp: &str) -> Result<String> {
+    ensure!(
+        file_stamp(&file.metadata()?) == stamp,
+        "file changed: {path}"
+    );
+    let mut hash = Sha256::new();
+    let bytes_read = io::copy(&mut file, &mut hash)?;
+    ensure!(
+        bytes_read == size && file_stamp(&file.metadata()?) == stamp,
+        "file changed while hashing: {path}"
+    );
+    Ok(format!("{:x}", hash.finalize()))
 }
 
 fn file_stamp(m: &Metadata) -> String {
@@ -350,6 +401,36 @@ mod tests {
     }
 
     #[test]
+    fn failed_scan_keeps_the_last_blob_index_and_rolls_back_new_digests() -> Result<()> {
+        let dir = tempdir()?;
+        let root = dir.path();
+        fs::write(root.join("old.epub"), b"old")?;
+        let mut catalog = Catalog::open(root, Connection::open_in_memory()?)?;
+        let (first, _) = catalog.scan()?;
+        let old_digest = &first.files[0].sha256;
+
+        fs::remove_file(root.join("old.epub"))?;
+        fs::write(root.join("new.epub"), b"new")?;
+        // Missing names are processed only after all new files have been hashed.
+        catalog.db.execute_batch(
+            "CREATE TRIGGER fail_update BEFORE UPDATE ON digests
+             BEGIN SELECT RAISE(ABORT, 'simulated write failure'); END;",
+        )?;
+        let failure = catalog.scan().err().expect("the trigger aborts the scan");
+        assert!(failure.to_string().contains("simulated write failure"));
+        assert!(catalog.open_blob(old_digest).is_err());
+        let new_digest = format!("{:x}", Sha256::digest(b"new"));
+        assert!(catalog.open_blob(&new_digest)?.is_none());
+
+        catalog.db.execute_batch("DROP TRIGGER fail_update")?;
+        let (next, stats) = catalog.scan()?;
+        assert_eq!(stats.hashed_files, 1);
+        assert_eq!(next.files[0].sha256, new_digest);
+        assert!(catalog.open_blob(old_digest)?.is_none());
+        Ok(())
+    }
+
+    #[test]
     fn a_replaced_root_cannot_publish_an_empty_library() -> Result<()> {
         let dir = tempdir()?;
         let root = dir.path().join("Books");
@@ -434,7 +515,11 @@ mod tests {
         let first = catalog.scan()?.0;
         assert_eq!(first.files.len(), 1);
         assert_eq!(first.files[0].path, ".stversions/old.epub");
-        fs::write(root.join(".synancignore"), ".stversions/\n.DS_Store\n")?;
+        // The walk skips the entire directory, even with an exception for this file.
+        fs::write(
+            root.join(".synancignore"),
+            ".stversions/\n!.stversions/old.epub\n.DS_Store\n",
+        )?;
         let next = catalog.scan()?.0;
         assert!(next.files.is_empty());
         assert_eq!(next.ignored, [".stversions/old.epub"]);
