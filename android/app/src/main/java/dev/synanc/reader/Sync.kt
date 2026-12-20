@@ -207,19 +207,23 @@ internal fun Destination.synchronize(
     Files.deleteIfExists(partial)
     for ((index, book) in manifest.files.withIndex()) {
         checkRunning()
-        val old = previous.remove(book.path)
-        if (!verifyAll && old == book.sha256) continue
+        val indexedDigest = previous.remove(book.path)
+        val indexMatches = indexedDigest == book.sha256
+        if (!verifyAll && indexMatches) continue
         progress(Progress(index + 1, book.path))
         val target = destination(root, book.path, true)
         val attrs = attributes(target)
         if (verified(target, book, attrs)) {
-            if (old != book.sha256) {
+            if (!indexMatches) {
                 records.record(book)
                 counts.adopted++
             }
             continue
         }
-        if (old == null && attrs == null) {
+        if (indexMatches) {
+            // Remember the mismatch even if the download fails and the next sync skips rechecking.
+            records.invalidate(book.path)
+        } else if (indexedDigest == null && attrs == null) {
             val from = retired[book.sha256]?.removeFirstOrNull()
             if (from != null && verified(destination(root, from, false), book)) {
                 moves.add(PendingMove(from, book))
@@ -235,7 +239,7 @@ internal fun Destination.synchronize(
             check(verified) { "Downloaded content did not match ${book.path}. Run sync again." }
             checkRunning()
             // A crash after the rename must not leave the old digest trusted.
-            if (old != null) records.invalidate(book.path)
+            if (indexedDigest != null && !indexMatches) records.invalidate(book.path)
             Files.move(partial, target, ATOMIC_MOVE, REPLACE_EXISTING)
             records.record(book)
             counts.downloaded++

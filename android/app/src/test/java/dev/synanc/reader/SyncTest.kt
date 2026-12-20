@@ -97,6 +97,28 @@ class SyncTest {
         assertEquals("copy", root.resolve(item.path).toFile().readText())
     }
 
+    @Test fun retryRepairsMissingBookWithoutAnotherRecheck() = checkRepairRetry(existing = null)
+
+    @Test fun retryRepairsSameSizeEditWithoutAnotherRecheck() = checkRepairRetry(existing = "bad!")
+
+    private fun checkRepairRetry(existing: String?) {
+        val item = book("book.epub", "good".toByteArray())
+        val file = root.resolve(item.path).toFile()
+        if (existing != null) file.writeText(existing)
+        records.record(item)
+        val manifest = Manifest("lib", listOf(item), emptySet())
+        assertThrows(IOException::class.java) {
+            destination.synchronize(manifest, true, { throw IOException("offline") }, {}, {})
+        }
+        assertEquals(existing, file.takeIf { it.exists() }?.readText())
+
+        val retry = Destination(root, stage, records)
+        val result = retry.synchronize(manifest, false, { "good".byteInputStream() }, {}, {})
+        assertEquals(Counts(downloaded = 1), result)
+        assertEquals("good", file.readText())
+        assertEquals(item.sha256, records.entries()[item.path])
+    }
+
     @Test fun cancellingAnAdditionReportsItsPositionAndSkipsPendingRemovals() {
         val unchanged = book("first.epub", byteArrayOf())
         val added = book("second.epub", "new".toByteArray())
