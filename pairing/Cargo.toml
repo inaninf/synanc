@@ -1,0 +1,15 @@
+[package]
+name = "synanc-pairing"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+anyhow = "1"
+getrandom = "0.4"
+jni = { version = "0.22", optional = true }
+pake-cpace = { git = "https://github.com/1Password/cpace.git", rev = "7e2e42c7d359969f4356292c2bd2cf3ff6eeeecc" }
+ring = "0.17"

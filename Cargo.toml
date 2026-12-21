@@ -1,3 +1,8 @@
+[workspace]
+members = ["pairing"]
+default-members = [".", "pairing"]
+resolver = "3"
+
 [package]
 name = "synanc"
 version = "0.1.0"
