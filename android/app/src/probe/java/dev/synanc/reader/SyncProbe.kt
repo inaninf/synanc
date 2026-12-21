@@ -5,6 +5,7 @@ import android.app.Instrumentation
 import android.content.Context
 import android.os.Bundle
 import android.os.Environment
+import java.io.File
 import java.io.InterruptedIOException
 import java.net.InetAddress
 import java.net.Proxy
@@ -41,15 +42,20 @@ class SyncProbe : Instrumentation() {
 
     private fun runSync(report: Bundle) {
         val context = targetContext
-        val removable = argument("storage") == "removable"
-        val volume = context.getExternalFilesDirs(null).filterNotNull().firstOrNull {
-            Environment.isExternalStorageRemovable(it) == removable &&
-                Environment.getExternalStorageState(it) == Environment.MEDIA_MOUNTED
-        }?.toPath()?.toRealPath()
-        if (volume == null) {
-            report.putString("failure", "No mounted " + argument("storage") + " storage")
+        val storage = argument("storage")
+        fun mounted(dir: File) = Environment.getExternalStorageState(dir) == Environment.MEDIA_MOUNTED
+        val directory = when (storage) {
+            "primary" -> context.getExternalFilesDir(null)?.takeIf(::mounted)
+            "removable" -> context.getExternalFilesDirs(null).filterNotNull().firstOrNull {
+                mounted(it) && Environment.isExternalStorageRemovable(it)
+            }
+            else -> error("Unknown storage")
+        }
+        if (directory == null) {
+            report.putString("failure", "No mounted $storage storage")
             return
         }
+        val volume = directory.toPath().toRealPath()
         val folder = "Synthetic"
         val root = volume.resolve(folder)
         val prefs = context.getSharedPreferences("probe", Context.MODE_PRIVATE)
