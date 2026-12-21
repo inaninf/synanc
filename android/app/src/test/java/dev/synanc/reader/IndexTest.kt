@@ -94,15 +94,24 @@ class IndexTest {
     @Test fun interruptedCleanupAcceptsAFileWhereTheOldFolderWas() {
         val original = mapOf("Shelf/book" to "story")
         val latest = mapOf("Shelf" to "new edition")
-        for ((folder, next) in listOf("Move" to mapOf("other" to "story"), "Remove" to emptyMap())) {
+        val actions = listOf("Move" to mapOf("other" to "story"), "Remove" to emptyMap())
+        for ((action, next) in actions) for (blocked in listOf(false, true)) {
+            val folder = "$action-$blocked"
             sync(folder, original)
             assertThrows(IOException::class.java) { sync(folder, next, wrap = ::stopAfterIntent) }
             val root = volume.resolve(folder)
+            val saved = mutableMapOf("aside/book" to "story")
+            if (blocked) {
+                root.resolve("Shelf/notes").toFile().writeText("reader note")
+                assertThrows(IllegalArgumentException::class.java) { sync(folder, latest) }
+                assertEquals(original + ("Shelf/notes" to "reader note"), readerFiles(root))
+                saved["aside/notes"] = "reader note"
+            }
             Files.move(root.resolve("Shelf"), root.resolve("aside"))
             root.resolve("Shelf").toFile().writeText("new edition")
             assertEquals(Counts(adopted = 1), sync(folder, latest))
             assertEquals(Counts(), sync(folder, latest))
-            assertEquals(latest + ("aside/book" to "story"), readerFiles(root))
+            assertEquals(latest + saved, readerFiles(root))
         }
     }
 
@@ -306,6 +315,12 @@ class IndexTest {
                 }
             }
             assertEquals(Counts(moved = 1), sync(folder, latest, ignored = ignored))
+            Index(RuntimeEnvironment.getApplication()).use { index ->
+                val records = index.bind(volume, folder, "original").records
+                assertEquals(mapOf("third" to book("third", "story".toByteArray()).sha256), records.entries())
+                assertNull(records.pending)
+                assertTrue(records.plannedCreations().isEmpty())
+            }
             assertEquals(Counts(), sync(folder, latest, ignored = ignored))
             assertEquals(latest + extra, readerFiles(root))
             sync(folder, emptyMap())
