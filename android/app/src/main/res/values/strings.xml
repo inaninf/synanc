@@ -34,6 +34,7 @@
     <string name="sync">Sync</string>
     <string name="cancel">Cancel</string>
     <string name="stopping">Stopping</string>
+    <string name="stopped">Sync stopped. Tap Sync to resume.</string>
     <string name="loading">Reading the laptop library</string>
     <string name="progress">File %1$d of %2$d\n%3$s</string>
     <string name="moving">Moving %1$d of %2$d\n%3$s</string>

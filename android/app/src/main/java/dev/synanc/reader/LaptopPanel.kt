@@ -11,12 +11,9 @@ import android.view.WindowInsets
 import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
-import java.io.IOException
 import java.net.Proxy
 import java.net.Socket
 import java.util.concurrent.Executor
-import javax.net.ssl.HttpsURLConnection
-import kotlin.concurrent.thread
 
 internal class LaptopPanel(
     private val activity: Activity,
@@ -155,15 +152,12 @@ internal class LaptopPanel(
     ) {
         @Volatile private var cancelled = false
         @Volatile private var socket: Socket? = null
-        @Volatile private var verification: HttpsURLConnection? = null
+        @Volatile private var verification: Remote? = null
 
         fun cancel() {
             cancelled = true
-            socket?.close()
-            verification?.let { connection ->
-                // Disconnect can block, and the sync worker is waiting for this very response.
-                thread(name = "synanc-cancel") { connection.disconnect() }
-            }
+            socket?.let { runCatching { it.close() } }
+            verification?.cancel()
         }
 
         fun verify(): PairedLaptop {
@@ -175,12 +169,12 @@ internal class LaptopPanel(
                 }
             } else PairedLaptop(host, input)
             // Check the pin and token before replacing any working pairing. No reader files change here.
-            Remote(laptop.address, laptop.credential) {
-                val connection = network.openConnection(it, Proxy.NO_PROXY) as HttpsURLConnection
-                verification = connection
-                if (cancelled) throw IOException("Pairing cancelled")
-                connection
-            }.manifest()
+            val remote = Remote(laptop.address, laptop.credential) {
+                network.openConnection(it, Proxy.NO_PROXY)
+            }
+            verification = remote
+            check(!cancelled)
+            remote.manifest()
             return laptop
         }
     }

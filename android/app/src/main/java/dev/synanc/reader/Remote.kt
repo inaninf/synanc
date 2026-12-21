@@ -1,8 +1,10 @@
 package dev.synanc.reader
 
 import org.json.JSONObject
+import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.InterruptedIOException
 import java.net.URI
 import java.net.URISyntaxException
 import java.net.URL
@@ -16,6 +18,7 @@ import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.X509TrustManager
+import kotlin.concurrent.thread
 
 internal class PinnedTrust(private val pin: ByteArray) : X509TrustManager {
     fun matches(cert: X509Certificate): Boolean =
@@ -47,6 +50,9 @@ internal fun laptopOrigin(address: String, help: String): URI {
 }
 
 internal class Remote(address: String, code: String, private val connect: (URL) -> URLConnection) {
+    @Volatile var cancelled = false
+        private set
+    @Volatile private var active: HttpsURLConnection? = null
     private val origin: URI
     private val auth: String
     private val socketFactory: SSLSocketFactory
@@ -70,7 +76,22 @@ internal class Remote(address: String, code: String, private val connect: (URL) 
         }
     }
 
+    fun cancel() {
+        if (cancelled) return
+        cancelled = true
+        active?.let { connection ->
+            // Disconnect may block. The single sync worker is waiting for this response.
+            thread(name = "synanc-cancel") { connection.disconnect() }
+        }
+    }
+
+    fun checkRunning() {
+        if (cancelled) throw InterruptedIOException()
+    }
+
+    // Each sync uses one Remote and closes a response before opening the next.
     private fun open(path: String): InputStream {
+        checkRunning()
         val conn = connect(origin.resolve(path).toURL()) as HttpsURLConnection
         try {
             conn.sslSocketFactory = socketFactory
@@ -81,6 +102,8 @@ internal class Remote(address: String, code: String, private val connect: (URL) 
             conn.readTimeout = 120_000
             conn.setRequestProperty("Authorization", auth)
             conn.setRequestProperty("Accept-Encoding", "identity")
+            active = conn
+            checkRunning()
             val status = conn.responseCode
             if (status != 200) {
                 val message = when (status) {
@@ -91,8 +114,22 @@ internal class Remote(address: String, code: String, private val connect: (URL) 
                 }
                 throw IOException("$message (HTTP $status)")
             }
-            return conn.inputStream
+            return object : FilterInputStream(conn.inputStream) {
+                override fun read(bytes: ByteArray, offset: Int, length: Int): Int {
+                    checkRunning()
+                    return super.read(bytes, offset, length)
+                }
+
+                override fun close() {
+                    try {
+                        super.close()
+                    } finally {
+                        active = null
+                    }
+                }
+            }
         } catch (e: Exception) {
+            active = null
             conn.disconnect()
             throw e
         }

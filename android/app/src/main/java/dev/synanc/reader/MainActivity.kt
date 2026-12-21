@@ -22,10 +22,8 @@ import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.Spinner
 import android.widget.TextView
-import java.io.InterruptedIOException
 import java.net.Proxy
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("reader", MODE_PRIVATE) }
@@ -36,7 +34,7 @@ class MainActivity : Activity() {
     private lateinit var verify: CheckBox
     private lateinit var sync: Button
     private lateinit var status: TextView
-    private var cancelRequested: AtomicBoolean? = null
+    private var activeSync: Remote? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -57,7 +55,7 @@ class MainActivity : Activity() {
         sync.setOnClickListener {
             window.insetsController?.hide(WindowInsets.Type.ime())
             when {
-                cancelRequested != null -> cancelSync()
+                activeSync != null -> cancelSync()
                 !Environment.isExternalStorageManager() -> requestFileAccess()
                 else -> startSync()
             }
@@ -72,7 +70,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        if (cancelRequested == null && laptop.paired) {
+        if (activeSync == null && laptop.paired) {
             showSyncSettings(true)
         }
         showVolumes(selectedDirectory()?.toString())
@@ -133,8 +131,8 @@ class MainActivity : Activity() {
     }
 
     private fun cancelSync() {
-        val flag = cancelRequested ?: return
-        flag.set(true)
+        val remote = activeSync ?: return
+        remote.cancel()
         sync.setText(R.string.stopping)
         sync.isEnabled = false
     }
@@ -162,29 +160,24 @@ class MainActivity : Activity() {
             val code = requireNotNull(prefs.getString("pairing", null))
             val remote = Remote(host, code) { network.openConnection(it, Proxy.NO_PROXY) }
             val verifyAll = verify.isChecked
-            val cancelled = AtomicBoolean()
             prefs.edit().putString("folder", folderName)
                 .putString("volume", selected.toString()).apply()
-            cancelRequested = cancelled
+            activeSync = remote
             setEditingEnabled(false)
             sync.setText(R.string.cancel)
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             status.setText(R.string.loading)
             worker.execute {
                 val start = SystemClock.elapsedRealtime()
-                val checkRunning = {
-                    if (cancelled.get()) throw InterruptedIOException("Sync stopped. Tap Sync to resume.")
-                }
                 val result = try {
-                    checkRunning()
                     val manifest = remote.manifest()
-                    checkRunning()
+                    remote.checkRunning()
                     prefs.edit().putString("address", host).apply()
                     val storage = selected.toPath().toRealPath()
                     var lastUpdate = 0L
                     val counts = Index(applicationContext).use { index ->
                         val destination = index.bind(storage, folderName, manifest.library)
-                        destination.synchronize(manifest, verifyAll, remote::blob, checkRunning) { progress ->
+                        destination.synchronize(manifest, verifyAll, remote::blob, remote::checkRunning) { progress ->
                             val now = SystemClock.elapsedRealtime()
                             if (now - lastUpdate >= 1000) {
                                 lastUpdate = now
@@ -201,11 +194,11 @@ class MainActivity : Activity() {
                     getString(R.string.result, counts.downloaded, counts.adopted, counts.moved,
                         counts.removed, seconds)
                 } catch (e: Exception) {
-                    e.message ?: e.javaClass.simpleName
+                    if (remote.cancelled) getString(R.string.stopped) else e.message ?: e.javaClass.simpleName
                 }
                 prefs.edit().putString("lastResult", result).apply()
                 runOnUiThread {
-                    cancelRequested = null
+                    activeSync = null
                     if (!isDestroyed) {
                         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                         setEditingEnabled(true)
