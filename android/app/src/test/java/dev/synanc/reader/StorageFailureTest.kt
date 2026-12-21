@@ -149,6 +149,9 @@ private object VolumeChecks {
         val failedMove = runCatching { split.run(foreign) }.exceptionOrNull()
         check(failedMove is AtomicMoveNotSupportedException) { "Expected EXDEV, got $failedMove" }
         check(Files.size(foreign.resolve("partial")) == MIB.toLong())
+        // Restore staging on the same volume without losing the failed publication.
+        Files.move(foreign.resolve("partial"), split.stage.resolve("partial"))
         split.retry(firstInstalled = true)
+        check(Files.list(foreign).use { it.findAny().isEmpty })
     }
 }
