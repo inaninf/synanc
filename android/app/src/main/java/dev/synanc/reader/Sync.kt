@@ -97,7 +97,20 @@ private fun Destination.resolveBook(path: String, createParents: Boolean = false
     return childPath(parent, parts.last())
 }
 
-private class ManifestPaths(val files: Map<String, String>, val ignored: Set<String>)
+private class ManifestPaths(
+    val files: Map<String, String>,
+    val directories: Set<String>,
+    val ignored: Set<String>,
+) {
+    fun fileAbove(name: String): String? {
+        var slash = name.indexOf('/')
+        while (slash >= 0) {
+            files[name.substring(0, slash)]?.let { return it }
+            slash = name.indexOf('/', slash + 1)
+        }
+        return null
+    }
+}
 
 private fun validatePaths(manifest: Manifest, stage: Path, key: (String) -> String): ManifestPaths {
     val names = HashMap<String, String>()
@@ -123,7 +136,7 @@ private fun validatePaths(manifest: Manifest, stage: Path, key: (String) -> Stri
             }
         }
     }
-    return ManifestPaths(files, ignored)
+    return ManifestPaths(files, directories, ignored)
 }
 
 internal fun hex(bytes: ByteArray): String {
@@ -207,6 +220,21 @@ private fun Destination.finishRemoval(path: String) {
     Files.delete(retired)
 }
 
+// Once the user has moved a conflicting file or directory aside, the old file
+// cannot still be there. Forget its row before indexing anything in the new layout.
+private fun Destination.layoutChanged(path: String, name: String, paths: ManifestPaths): Boolean {
+    if (name in paths.directories) {
+        val directory = resolveBook(path)
+        val attrs = attributes(directory)
+        require(attrs == null || attrs.isDirectory) { "Expected a directory at $directory" }
+    } else {
+        val file = resolveBook(paths.fileAbove(name) ?: return false)
+        val attrs = attributes(file)
+        require(attrs == null || attrs.isRegularFile) { "Expected a regular file at $file" }
+    }
+    return true
+}
+
 private fun Destination.deleteRetiredCopy(path: String, newSpelling: String?): Boolean {
     val target = resolveBook(path)
     val attrs = attributes(target) ?: return false
@@ -248,9 +276,15 @@ internal fun Destination.synchronize(
     if (recovered != null && recovered in manifest.files) counts.adopted++
     val unmatched = records.entries().toMutableMap()
     val moveSources = HashMap<String, ArrayDeque<String>>()
-    for ((path, digest) in unmatched) {
+    val entries = unmatched.iterator()
+    for ((path, digest) in entries) {
         val name = key(path)
-        if (name !in paths.files && name !in paths.ignored && digest.isNotEmpty()) {
+        if (name in paths.files || name in paths.ignored) continue
+        checkRunning()
+        if (layoutChanged(path, name, paths)) {
+            records.forget(path)
+            entries.remove()
+        } else if (digest.isNotEmpty()) {
             moveSources.getOrPut(digest) { ArrayDeque() }.add(path)
         }
     }

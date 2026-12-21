@@ -7,6 +7,7 @@ import java.io.IOException
 import java.io.InterruptedIOException
 import java.nio.file.Files
 import java.nio.file.Path
+import kotlin.random.Random
 
 private class Stopped : IOException()
 
@@ -116,6 +117,54 @@ private fun trial(description: String, run: (Card) -> Unit) {
 }
 
 class RecoveryTest {
+    @Test fun fileAndDirectoryChangesResumeAfterMovingTheConflictAside() {
+        for (seed in historySeeds(64)) inTemporaryFolder { root ->
+            val random = Random(seed)
+            val index = MemoryRecords()
+            val stage = Files.createTempDirectory(root, ".synanc-")
+            val name = listOf("Shelf", "Author/Series", "A/B/Title").random(random)
+            val saved = mutableMapOf<String, String>()
+            fun sync(files: Map<String, String>, records: Records = index): Counts {
+                return Destination(root, stage, records).synchronize(manifest(files), false, {
+                    files.getValue(it.path).byteInputStream()
+                }, {}, {})
+            }
+            fun layout(directory: Boolean): Map<String, String> {
+                val paths = if (directory) listOf("$name/a", "$name/More/b") else listOf(name)
+                return paths.associateWith { listOf("one", "two", "").random(random) }
+            }
+
+            var directory = random.nextBoolean()
+            var current = layout(directory)
+            sync(current)
+            repeat(4) { step ->
+                val next = layout(!directory)
+                val context = "SYNANC_TEST_SEED=$seed step $step: $current -> $next"
+                val old = current.toMutableMap()
+                if (directory) {
+                    old["$name/notes"] = "reader only"
+                    root.resolve("$name/notes").toFile().writeText("reader only")
+                }
+                assertThrows(context, IllegalArgumentException::class.java) { sync(next) }
+                assertEquals(context, saved + old, readerFiles(root))
+                Files.move(root.resolve(name), root.resolve("saved-$step"))
+                for ((path, text) in old) saved["saved-$step" + path.removePrefix(name)] = text
+
+                val stop = "record ${next.keys.first()}"
+                assertThrows(context, Stopped::class.java) {
+                    sync(next, StopAtWrite(index, stop, random.nextBoolean()))
+                }
+                sync(next)
+                assertEquals(context, saved + next, readerFiles(root))
+                assertEquals(context, manifest(next).files.associate { it.path to it.sha256 }, index.entries())
+                assertNull(context, index.pending)
+                assertEquals(context, Counts(), sync(next))
+                directory = !directory
+                current = next
+            }
+        }
+    }
+
     @Test fun retryAcrossEveryIndexWrite() {
         val writes = listOf(
             "start addition", "record added", "clear addition", "invalidate edit", "record edit",

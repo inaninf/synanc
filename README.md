@@ -166,8 +166,8 @@ For a rename or move to a new path, synanc checks the old managed copy against t
 digest. If it matches, synanc moves the file locally after the downloads finish. Missing or
 changed copies are downloaded. Removing a laptop file removes its previously managed copy.
 Newly ignored files and reader-only files, such as annotation sidecars, stay where they are.
-If a directory and a file need the same name, sync reports the conflict so the existing contents
-can be moved safely.
+If a directory and a file need the same name, sync stops at the conflict. Move the conflicting
+file or directory somewhere safe on the reader, then sync again to install the new layout.
 
 ## Test
 
