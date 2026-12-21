@@ -1,3 +1,4 @@
+mod discovery;
 mod identity;
 mod service;
 
@@ -16,7 +17,7 @@ use identity::{Identity, Pairing};
 use rusqlite::{Connection, OpenFlags};
 use std::convert::Infallible;
 use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io;
+use std::io::{self, IsTerminal};
 use std::net::SocketAddr;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -77,11 +78,14 @@ enum Command {
     Uninstall,
     #[command(hide = true)]
     RunService { state: PathBuf },
-    /// Print the saved pairing code without restarting the server
+    /// Print the code and advertise the installed server until Ctrl-C in a terminal
     Pairing {
         /// Revoke the current code for every reader before printing the new one
         #[arg(long)]
         rotate: bool,
+        /// Skip nearby discovery (automatic when output is redirected)
+        #[arg(long)]
+        print_only: bool,
         /// Use the state of a foreground server with a custom state directory
         #[arg(long)]
         state_dir: Option<PathBuf>,
@@ -194,9 +198,17 @@ async fn main() -> Result<()> {
     let args = Args::parse();
     if let Some(command) = args.command {
         return match command {
-            Command::Pairing { rotate, state_dir } => {
+            Command::Pairing {
+                rotate,
+                print_only,
+                state_dir,
+            } => {
+                let advertise = !print_only && state_dir.is_none() && io::stdout().is_terminal();
                 let state = state_dir.map_or_else(default_state_dir, Ok)?;
                 println!("{}", saved_pairing(&state, rotate)?);
+                if advertise && let Err(e) = discovery::advertise(&state) {
+                    eprintln!("Discovery unavailable ({e:#}). Enter the laptop address manually.");
+                }
                 Ok(())
             }
             Command::RunService { state } => {

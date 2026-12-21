@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Bundle
@@ -29,6 +30,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("reader", MODE_PRIVATE) }
     private lateinit var address: EditText
+    private lateinit var browse: Button
+    private var nearby: NearbyLaptops? = null
     private lateinit var pairing: EditText
     private lateinit var folder: EditText
     private lateinit var volume: Spinner
@@ -47,6 +50,8 @@ class MainActivity : Activity() {
             insets
         }
         address = findViewById(R.id.address)
+        browse = findViewById(R.id.browse)
+        browse.setOnClickListener { browseLaptops() }
         pairing = findViewById(R.id.pairing)
         volume = findViewById(R.id.volume)
         folder = findViewById(R.id.folder)
@@ -108,6 +113,12 @@ class MainActivity : Activity() {
         outState.putString("volume", selectedDirectory()?.toString())
     }
 
+    override fun onPause() {
+        nearby?.dismiss()
+        nearby = null
+        super.onPause()
+    }
+
     override fun onStop() {
         cancelSync()
         super.onStop()
@@ -130,7 +141,26 @@ class MainActivity : Activity() {
     }
 
     private fun setEditingEnabled(enabled: Boolean) {
-        for (field in listOf(address, pairing, volume, folder, verify)) field.isEnabled = enabled
+        for (field in listOf(address, browse, pairing, volume, folder, verify)) field.isEnabled = enabled
+    }
+
+    private fun wifi(): Network? {
+        val manager = getSystemService(ConnectivityManager::class.java)
+        val network = manager.activeNetwork ?: return null
+        return network.takeIf {
+            manager.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        }
+    }
+
+    private fun browseLaptops() {
+        window.insetsController?.hide(WindowInsets.Type.ime())
+        val network = wifi() ?: return status.setText(R.string.wifi_required)
+        status.text = ""
+        nearby = NearbyLaptops(this, network) { selected ->
+            address.setText(selected)
+            address.setSelection(selected.length)
+            if (pairing.text.isEmpty()) pairing.requestFocus()
+        }.also { it.show() }
     }
 
     private fun startSync() {
@@ -138,11 +168,7 @@ class MainActivity : Activity() {
             val selected = selectedDirectory() ?: error("Select a mounted storage volume")
             val folderName = folder.text.toString()
             val parts = components(folderName)
-            val manager = getSystemService(ConnectivityManager::class.java)
-            val network = manager.activeNetwork ?: error("Connect to Wi-Fi first")
-            require(manager.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) {
-                "Connect to Wi-Fi first"
-            }
+            val network = wifi() ?: return status.setText(R.string.wifi_required)
             val host = address.text.toString().trim()
             val code = pairing.text.toString().trim()
             val remote = Remote(host, code) { network.openConnection(it, Proxy.NO_PROXY) }

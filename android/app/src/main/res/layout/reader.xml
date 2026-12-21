@@ -27,11 +27,29 @@
             style="@style/Caption"
             android:labelFor="@+id/address"
             android:text="@string/address" />
-        <EditText
-            android:id="@id/address"
-            style="@style/Field"
-            android:importantForAutofill="no"
-            android:inputType="textUri" />
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <EditText
+                android:id="@id/address"
+                style="@style/Field"
+                android:layout_width="0dp"
+                android:layout_weight="1"
+                android:importantForAutofill="no"
+                android:inputType="textUri" />
+
+            <Button
+                android:id="@+id/browse"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:minHeight="48dp"
+                android:text="@string/browse"
+                android:textAllCaps="false" />
+        </LinearLayout>
 
         <TextView
             style="@style/Caption"

@@ -1,6 +1,15 @@
 <resources>
     <string name="app_name">synanc</string>
     <string name="address">Laptop address and port</string>
+    <string name="browse">Browse</string>
+    <string name="nearby">Nearby laptops</string>
+    <string name="nearby_help">Run <b>synanc pairing</b> on your laptop and leave the terminal open.</string>
+    <string name="searching">Searching on Wi-Fi&#8230;</string>
+    <string name="select_laptop">Select a laptop to fill in its address.</string>
+    <string name="resolving">Looking up the address&#8230;</string>
+    <string name="none_found">No laptops found. Check the Wi-Fi or enter the address manually.</string>
+    <string name="browse_failed">Could not find an address. Try Browse again or enter the address manually.</string>
+    <string name="wifi_required">Connect to Wi-Fi first.</string>
     <string name="pairing">Pairing code</string>
     <string name="volume">Storage volume</string>
     <string name="select_volume">Select a storage volume</string>

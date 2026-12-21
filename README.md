@@ -20,6 +20,15 @@ The first install reads every book once. It saves a private copy of the server a
 at login using a macOS LaunchAgent or a Linux systemd user service. Wait for `synanc status`
 to say `Ready`. Keep the pairing code secret. It grants read access to the entire collection.
 
+Leave `synanc pairing` open while you browse on the reader. Press Ctrl-C to stop advertising.
+The server keeps running. To print the code privately without advertising, use
+`synanc pairing --print-only`. Redirecting output also skips advertising.
+
+Nearby discovery uses Bonjour on macOS and the optional `avahi-publish-service` command and
+Avahi daemon on Linux. It publishes a name, host and port on the local network. You can always
+enter the address manually. Discovery requires a running installed server with a non-loopback
+IPv4 listener.
+
 The installed server listens on **all IPv4 interfaces** on port 8787, including when you change
 networks. Anyone who can reach the port can attempt a TLS handshake. To bind to one address,
 add `--listen 192.168.1.10:8787` to `synanc install`. That address must be available at startup.
@@ -63,13 +72,17 @@ Build updates with the same Android signing key to keep the app's index across u
 1. On the Boox, grant synanc all-files access. Select the volume and the book folder relative to
    that volume. For migration, choose the folder that already contains the Syncthing copy and
    pause Syncthing for that folder.
-2. Enter the laptop address and pairing code, connect to home Wi-Fi, and tap Sync.
-3. Keep synanc in the foreground during the initial verification. The app keeps the screen awake.
+2. Connect both devices to home Wi-Fi. Tap Browse and select the laptop, or enter an address
+   such as `Study-Mac.local:8787` or `192.168.1.10:8787`. Prefer the Mac's local hostname so the
+   address keeps working after an IP change. If you saved an IP, browse again when it changes.
+3. Enter the code from the laptop and tap Sync. For later syncs, just tap Sync.
+4. Keep synanc in the foreground during the initial verification. The app keeps the screen awake.
    Leaving the app requests cancellation. Tap Sync again to resume from completed files.
 
-The app pins the laptop certificate before sending its reader token. The server requires that
-token to list or download files. Sync starts only when requested and uses the selected Wi-Fi
-connection.
+Browsing only suggests an address. The code contains the SHA-256 fingerprint of the laptop's
+self-signed certificate and a random 128-bit token. The app checks that exact certificate before
+sending the token. The server requires the token to list or download files. Sync starts only when
+requested and uses the active Wi-Fi connection.
 
 ## Replace a reader
 
