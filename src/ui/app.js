@@ -302,6 +302,11 @@ rules.oninput = () => {
     byId("save").disabled = rules.value === original;
 };
 byId("cancel-edit").onclick = () => editor.close();
+byId("dismiss").onclick = () => {
+    byId("recovery").hidden = true;
+    byId("backups").replaceChildren();
+    byId("edit").focus();
+};
 editor.oncancel = event => {
     if (rules.readOnly) event.preventDefault();
 };
@@ -311,9 +316,16 @@ byId("save").onclick = async () => {
     byId("save").disabled = byId("cancel-edit").disabled = rules.readOnly = true;
     try {
         const text = rules.value.replaceAll("\n", lineEnding);
-        await api("save-rules", { body: JSON.stringify({ text, revision }) });
+        const saved = await api("save-rules", { body: JSON.stringify({ text, revision }) });
         editor.close();
-        message("notice", "Ignore rules saved. The next sync will use them.");
+        if (saved.backup) {
+            const path = document.createElement("li");
+            path.textContent = saved.backup;
+            byId("backups").append(path);
+            byId("recovery").hidden = false;
+        } else {
+            message("notice", "Ignore rules saved. The next sync will use them.");
+        }
         scan();
     } catch (error) {
         message("rules-error", error.message);

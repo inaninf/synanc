@@ -1,6 +1,6 @@
 mod ignore_file;
 
-pub use ignore_file::IgnoreFile;
+pub use ignore_file::{IgnoreFile, SaveOutcome};
 
 use anyhow::{Context, Result, ensure};
 use ignore::gitignore::Gitignore;

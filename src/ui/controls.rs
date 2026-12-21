@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use synanc::IgnoreFile;
+use synanc::{IgnoreFile, SaveOutcome};
 use tokio::sync::{Mutex, Semaphore};
 use tokio::task::spawn_blocking;
 
@@ -47,8 +47,11 @@ impl Controls {
         let state = self.state.clone();
         spawn_blocking(move || {
             let _lock = service::management_lock(&state)?;
-            super::library::snapshot(&state)?.save_ignore_file(&state, &edit)?;
-            Ok(Value::Null)
+            let saved = super::library::snapshot(&state)?.save_ignore_file(&state, &edit)?;
+            Ok(match saved {
+                SaveOutcome::Saved => json!({}),
+                SaveOutcome::SavedWithBackup(path) => json!({"backup": path.to_string_lossy()}),
+            })
         })
         .await?
     }

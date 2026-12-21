@@ -46,11 +46,13 @@ the patterns and refreshes the preview. The next sync leaves newly ignored copie
 Removing a rule can let the reader replace or remove a previously managed file.
 If another editor changed the file, copy your draft and reopen the rules before retrying.
 Avoid simultaneous saves in other editors. If another save lands during the replacement,
-synanc reports the path where it kept the displaced version.
+the dashboard activates your rules, refreshes the preview and shows the backup path for the
+other edit until you dismiss it. Dismissing the notice leaves the backup on disk.
 
 The dashboard edits ordinary, writable UTF-8 files up to 256 KiB owned by your account.
 Use a text editor for larger or hard-linked files, or if the library is a separate mount
-and synanc cannot stage the replacement outside the library on the same filesystem.
+and synanc cannot stage the replacement outside the library on the same filesystem. The staging
+parent must belong to your account and have no group or other write permissions.
 Replacing an existing file also requires a filesystem that supports atomic file exchange.
 
 Management runs on a separate, temporary HTTP port on `127.0.0.1`. Each launch uses a fresh

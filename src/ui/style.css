@@ -120,6 +120,9 @@ dd { font-size: 14px; font-weight: 520; text-align: right; }
 #address { font-family: ui-monospace, monospace; }
 .service .actions { border-top: 1px solid var(--line); padding-top: 18px; justify-content: space-between; }
 .changes { margin-top: 22px; }
+#recovery { margin-bottom: 22px; border-color: #dfb468; }
+#recovery p, #backups { margin-block: 10px; }
+#backups { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
 .changes .hint, #setup p { margin-top: 8px; }
 #checked { margin: 0; }
 #filters { display: flex; gap: 6px; margin: 19px 0 14px; flex-wrap: wrap; }

@@ -290,7 +290,7 @@ fn ignore_editor_protects_other_files_and_rejects_stale_changes() -> Result<()> 
     )?;
     assert!(invalid.starts_with("HTTP/1.1 400"));
     assert!(!file.exists());
-    ui.post("save-rules", 200, &data)?;
+    assert_eq!(ui.post("save-rules", 200, &data)?, json!({}));
     assert_eq!(fs::read_to_string(&file)?, "Book\n");
     let preview = ui.action("scan", 200)?;
     assert_eq!(preview["files"], 0);

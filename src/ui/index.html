@@ -54,6 +54,13 @@
         <noscript>Enable JavaScript to manage synanc.</noscript>
         <p id="notice" role="status" hidden></p>
         <p id="error" class="warning" role="alert" hidden></p>
+        <section id="recovery" role="alert" hidden>
+            <h2>Ignore rules saved with a backup</h2>
+            <p>Another edit arrived during the save. Your dashboard rules are active.
+                You can recover the other edit from this file.</p>
+            <ul id="backups"></ul>
+            <button id="dismiss">Dismiss</button>
+        </section>
         <section id="setup" hidden>
             <h2>Install the laptop service</h2>
             <p>In Terminal, run <code>synanc install "$HOME/Books"</code> with your library path.
