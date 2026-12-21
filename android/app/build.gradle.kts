@@ -6,6 +6,7 @@ plugins {
 dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
+    testImplementation("org.robolectric:robolectric:4.18")
 }
 
 // Host tests load the same JNI entry point as the APK. Only the APK needs the Android NDK.
@@ -62,6 +63,7 @@ tasks.withType<Test>().configureEach {
     val host = cargoOutput.resolve("release")
     inputs.file(host.resolve(System.mapLibraryName("synanc_pairing")))
     systemProperty("java.library.path", host.absolutePath)
+    systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
     val server = providers.environmentVariable("SYNANC_TEST_SERVER")
     inputs.property("synancServer", server.orElse(""))
     if (server.isPresent) inputs.file(server.get())

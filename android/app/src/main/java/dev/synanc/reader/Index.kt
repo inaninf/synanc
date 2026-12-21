@@ -28,11 +28,53 @@ internal class Index(context: Context) : SQLiteOpenHelper(context, "index.sqlite
             "target TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL)")
     }
 
-    fun bind(root: Path, library: String): Destination {
-        val key = root.toString()
+    // A folder whose staging directory is gone will get a fresh index on its next sync.
+    private fun activeRoots(db: SQLiteDatabase, volume: Path): List<Path> {
+        val roots = mutableListOf<Path>()
+        db.rawQuery("SELECT root, stage FROM folders", null).use { rows ->
+            folders@ while (rows.moveToNext()) {
+                val root = volume.fileSystem.getPath(rows.getString(0))
+                if (!root.startsWith(volume)) continue
+                val marker = root.resolve(rows.getString(1))
+                var path = volume
+                for (name in volume.relativize(marker)) {
+                    path = path.resolve(name)
+                    if (attributes(path)?.isDirectory != true) continue@folders
+                }
+                roots.add(root)
+            }
+        }
+        return roots
+    }
+
+    private fun selectRoot(db: SQLiteDatabase, volume: Path, folder: String): Path {
+        val active = activeRoots(db, volume)
+        var root = volume
+        for (part in components(folder)) {
+            // Check before creating anything inside another destination, including its stage.
+            for (other in active) {
+                require(!Files.isSameFile(root, other)) { "Choose a folder outside $other." }
+            }
+            root = ensureDirectory(root, part)
+        }
+        for (other in active) {
+            if (other == root) continue
+            val ancestors = generateSequence(other) { it.parent }.takeWhile { it != volume }
+            require(ancestors.none { Files.isSameFile(root, it) }) {
+                "Choose a folder that does not overlap $other."
+            }
+        }
+        return root
+    }
+
+    fun bind(volume: Path, folder: String, library: String): Destination {
         val db = writableDatabase
         db.beginTransaction()
+        val root: Path
+        val key: String
         val stage = try {
+            root = selectRoot(db, volume, folder)
+            key = root.toString()
             val name = db.rawQuery("SELECT library, stage FROM folders WHERE root = ?", arrayOf(key)).use {
                 if (it.moveToFirst()) {
                     require(library == it.getString(0)) { "This destination is paired with another library." }

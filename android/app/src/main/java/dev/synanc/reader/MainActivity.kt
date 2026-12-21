@@ -156,7 +156,7 @@ class MainActivity : Activity() {
         try {
             val selected = selectedDirectory() ?: error("Select a mounted storage volume")
             val folderName = folder.text.toString()
-            val parts = components(folderName)
+            components(folderName)
             val network = wifi() ?: return status.setText(R.string.wifi_required)
             val host = laptop.host
             val code = requireNotNull(prefs.getString("pairing", null))
@@ -180,11 +180,10 @@ class MainActivity : Activity() {
                     val manifest = remote.manifest()
                     checkRunning()
                     prefs.edit().putString("address", host).apply()
-                    var root = selected.toPath().toRealPath()
-                    for (part in parts) root = ensureDirectory(root, part)
+                    val storage = selected.toPath().toRealPath()
                     var lastUpdate = 0L
                     val counts = Index(applicationContext).use { index ->
-                        val destination = index.bind(root, manifest.library)
+                        val destination = index.bind(storage, folderName, manifest.library)
                         destination.synchronize(manifest, verifyAll, remote::blob, checkRunning) { progress ->
                             val now = SystemClock.elapsedRealtime()
                             if (now - lastUpdate >= 1000) {

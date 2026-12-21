@@ -81,6 +81,9 @@ Build updates with the same Android signing key to keep the saved pairing and in
 For later syncs, just tap Sync. A Mac's local hostname usually survives an IP change. If you saved
 an IP, run `synanc pairing` and use Browse on the paired screen to refresh the address.
 
+Use separate destination folders. For example, if synanc already manages `Books`, it refuses
+to manage `Books/Shelf` separately because both indexes could claim the same files.
+
 The temporary pairing listener closes after one successful exchange, three attempts, two minutes
 or Ctrl-C. HTTPS keeps running. If you run out of time, run `synanc pairing` again and browse again.
 If a firewall blocks the temporary port, select Use a long code. Enter the normal HTTPS address
@@ -174,10 +177,11 @@ The tests cover a 5,000-file first sync on an empty reader, rebuilding the index
 card, a one-book addition and an interrupted 1,000-file update with nested additions, moves,
 edits and removals. They check that a retry after a server restart only fetches unfinished work.
 
-The host tests use temporary directories, a real SQLite catalog on the server and an in-memory
-index on the reader. They interrupt transfers and index writes, including recovery of an
-interrupted move. Android permissions, cancellation when leaving the app and SQLite persistence
-on the reader still need an installed app.
+The host tests use temporary directories and a real SQLite catalog on the server. The reader
+tests use an in-memory index for generated histories and Robolectric for the Android SQLite
+index. The first run downloads an Android 14 test runtime. Tests interrupt transfers and index
+writes, including recovery of an interrupted move. Android permissions, cancellation when
+leaving the app and SQLite persistence on the reader still need an installed app.
 
 ### Exercise more sync histories
 
