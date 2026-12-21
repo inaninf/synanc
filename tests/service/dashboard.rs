@@ -259,6 +259,87 @@ fn ordinary_status_polls_do_not_keep_an_abandoned_code_alive() -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn closing_a_preview_or_the_dashboard_stops_hashing() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let library = "Reader's books & notes";
+    fixture.success(&["install", library])?;
+    let root = fixture.root().join(library);
+    File::create(root.join("large.epub"))?.set_len(16 * 1024 * 1024 * 1024)?;
+    let mut ui = Dashboard::open(&fixture)?;
+    let pid = ui._process.0.id().to_string();
+    let bytes_read = || -> Result<u64> {
+        let io = fs::read_to_string(format!("/proc/{pid}/io"))?;
+        Ok(io
+            .lines()
+            .find_map(|line| line.strip_prefix("rchar: "))
+            .context("rchar")?
+            .parse()?)
+    };
+    let start_scan = || -> Result<TcpStream> {
+        let before = bytes_read()?;
+        let mut stream = TcpStream::connect(ui.address)?;
+        write!(
+            stream,
+            "POST /api/scan HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\n\
+            Authorization: Bearer {1}\r\nContent-Length: 0\r\n\r\n",
+            ui.address, ui.key
+        )?;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while bytes_read()? < before + 1024 * 1024 {
+            ensure!(
+                Instant::now() < deadline,
+                "preview did not start reading the large file"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(stream)
+    };
+
+    let stream = start_scan()?;
+    fs::write(root.join(".synancignore"), "large.epub\n")?;
+    drop(stream);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let host = ui.address.to_string();
+    loop {
+        let response = ui.request(
+            "POST",
+            "/api/scan",
+            &host,
+            &format!("http://{host}"),
+            &ui.key,
+            "",
+        )?;
+        if response.starts_with("HTTP/1.1 200") {
+            break;
+        }
+        ensure!(
+            response.contains("Scan in progress") && Instant::now() < deadline,
+            "disconnected scan retained its permit"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    fs::remove_file(root.join(".synancignore"))?;
+    let _stream = start_scan()?;
+    let status = Command::new("kill").args(["-INT", &pid]).status()?;
+    ensure!(status.success());
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if let Some(status) = ui._process.0.try_wait()? {
+            ensure!(status.success(), "dashboard failed during shutdown");
+            break;
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "preview blocked dashboard shutdown"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
+}
+
 #[test]
 fn ignore_editor_protects_other_files_and_rejects_stale_changes() -> Result<()> {
     use std::os::unix::fs::symlink;

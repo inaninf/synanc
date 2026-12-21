@@ -7,11 +7,13 @@ use std::sync::Arc;
 use synanc::{IgnoreFile, SaveOutcome};
 use tokio::sync::{Mutex, Semaphore};
 use tokio::task::spawn_blocking;
+use tokio_util::sync::CancellationToken;
 
 pub(super) struct Controls {
     state: PathBuf,
     hostname: Option<String>,
     scan: Arc<Semaphore>,
+    shutdown: CancellationToken,
     pairing: Mutex<Option<BrowserPairing>>,
 }
 
@@ -21,11 +23,13 @@ impl Controls {
             state,
             hostname: discovery::hostname(),
             scan: Arc::new(Semaphore::new(1)),
+            shutdown: CancellationToken::new(),
             pairing: Mutex::new(None),
         }
     }
 
     pub async fn shutdown(&self) {
+        self.shutdown.cancel();
         if let Some(session) = self.pairing.lock().await.as_mut() {
             session.cancel().await;
         }
@@ -71,9 +75,12 @@ impl Controls {
                 .clone()
                 .try_acquire_owned()
                 .context("Scan in progress")?;
+            // Dropping a blocking task's JoinHandle does not stop the worker.
+            let cancel = self.shutdown.child_token();
+            let _on_disconnect = cancel.clone().drop_guard();
             return spawn_blocking(move || {
                 let _permit = permit;
-                super::library::preview(&state)
+                super::library::preview(&state, &cancel)
             })
             .await?;
         }

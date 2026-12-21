@@ -11,7 +11,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, Metadata};
-use std::io;
+use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use unicode_normalization::UnicodeNormalization;
@@ -78,7 +78,13 @@ impl Catalog {
 
     /// Compare the current directory with cached content without updating the server's
     /// index. A path with cached content can also be protected by an ignore rule.
-    pub fn preview(root: &Path, source: &Connection) -> Result<Preview> {
+    /// A failed checkpoint stops the walk, including partway through a large file.
+    pub fn preview(
+        root: &Path,
+        source: &Connection,
+        checkpoint: impl Fn() -> Result<()>,
+    ) -> Result<Preview> {
+        checkpoint()?;
         let mut catalog = Self::snapshot(root, source)?;
         let mut cached = catalog
             .db
@@ -87,7 +93,7 @@ impl Catalog {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })?
             .collect::<rusqlite::Result<HashMap<_, _>>>()?;
-        let (manifest, _) = catalog.scan()?;
+        let (manifest, _) = catalog.scan_with_checkpoints(&checkpoint)?;
         let mut added = Vec::new();
         let mut changed = Vec::new();
         for entry in &manifest.files {
@@ -161,6 +167,14 @@ impl Catalog {
     /// Build a manifest and update the files available through `open_blob`.
     /// A failed scan leaves the previous digest cache and blob index in place.
     pub fn scan(&mut self) -> Result<(Manifest, ScanStats)> {
+        self.scan_with_checkpoints(&|| Ok(()))
+    }
+
+    fn scan_with_checkpoints(
+        &mut self,
+        checkpoint: &impl Fn() -> Result<()>,
+    ) -> Result<(Manifest, ScanStats)> {
+        checkpoint()?;
         check_root(&self.root, &self.directory)?;
         let rules = self.load_ignore()?;
         let tx = self.db.transaction()?;
@@ -170,34 +184,32 @@ impl Catalog {
         let mut files = Vec::new();
         let mut stats = ScanStats::default();
 
-        let walker = WalkDir::new(&self.root)
+        let mut walker = WalkDir::new(&self.root)
             .follow_root_links(false)
-            .into_iter()
-            .filter_entry(|entry| {
-                if entry.depth() == 0 {
-                    return true;
-                }
-                let relative = entry
-                    .path()
-                    .strip_prefix(&self.root)
-                    .expect("WalkDir entries start with the library root");
-                let logical: String = relative.to_string_lossy().nfc().collect();
-                logical != ".synancignore"
-                    && !rules
-                        .matched(logical, entry.file_type().is_dir())
-                        .is_ignore()
-            });
-        for entry in walker {
+            .into_iter();
+        while let Some(entry) = walker.next() {
+            checkpoint()?;
             let entry = entry.context("reading library tree")?;
-            if !entry.file_type().is_file() {
+            if entry.depth() == 0 {
                 continue;
             }
             let relative = entry.path().strip_prefix(&self.root)?;
-            let logical: String = relative
-                .to_str()
-                .with_context(|| format!("non-UTF-8 library path: {}", relative.display()))?
-                .nfc()
-                .collect();
+            let logical: String = relative.to_string_lossy().nfc().collect();
+            let is_dir = entry.file_type().is_dir();
+            if logical == ".synancignore" || rules.matched(&logical, is_dir).is_ignore() {
+                if is_dir {
+                    walker.skip_current_dir();
+                }
+                continue;
+            }
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            ensure!(
+                relative.to_str().is_some(),
+                "non-UTF-8 library path: {}",
+                relative.display()
+            );
             ensure!(
                 manifest_paths.insert(logical.clone()),
                 "duplicate book path: {logical}"
@@ -212,7 +224,7 @@ impl Catalog {
                     #[cfg(target_os = "linux")]
                     wait_for_stable_ctime(&metadata)?;
                     let source = open_relative(&self.directory, relative)?;
-                    let digest = hash_file(source, &logical, size, &stamp)?;
+                    let digest = hash_file(source, &logical, size, &stamp, checkpoint)?;
                     tx.execute(
                         "INSERT OR REPLACE INTO digests VALUES (?1, ?2, ?3)",
                         params![logical, stamp, digest],
@@ -238,7 +250,7 @@ impl Catalog {
 
         // An unmount during the walk must not look like a mass deletion.
         check_root(&self.root, &self.directory)?;
-        let ignored = reconcile_missing_paths(&tx, &rules, unseen)?;
+        let ignored = reconcile_missing_paths(&tx, &rules, unseen, checkpoint)?;
         tx.commit()?;
 
         self.by_digest = by_digest;
@@ -317,9 +329,11 @@ fn reconcile_missing_paths(
     tx: &Transaction<'_>,
     rules: &Gitignore,
     unseen: HashMap<String, CachedDigest>,
+    checkpoint: &impl Fn() -> Result<()>,
 ) -> Result<Vec<String>> {
     let mut ignored = Vec::new();
     for (name, cached) in unseen {
+        checkpoint()?;
         let path = Path::new(&name);
         // The walk skips ignored directories even if a child has an explicit exception.
         let excluded = path
@@ -359,13 +373,29 @@ fn wait_for_stable_ctime(metadata: &Metadata) -> Result<()> {
     }
 }
 
-fn hash_file(mut file: File, path: &str, size: u64, stamp: &str) -> Result<String> {
+fn hash_file(
+    mut file: File,
+    path: &str,
+    size: u64,
+    stamp: &str,
+    checkpoint: &impl Fn() -> Result<()>,
+) -> Result<String> {
     ensure!(
         file_stamp(&file.metadata()?) == stamp,
         "file changed: {path}"
     );
     let mut hash = Sha256::new();
-    let bytes_read = io::copy(&mut file, &mut hash).with_context(|| format!("hashing {path:?}"))?;
+    const CHUNK: u64 = 1024 * 1024;
+    let mut bytes_read = 0;
+    loop {
+        checkpoint()?;
+        let count = io::copy(&mut file.by_ref().take(CHUNK), &mut hash)
+            .with_context(|| format!("hashing {path:?}"))?;
+        bytes_read += count;
+        if count < CHUNK {
+            break;
+        }
+    }
     ensure!(
         bytes_read == size && file_stamp(&file.metadata()?) == stamp,
         "file changed while hashing: {path}"
@@ -411,7 +441,7 @@ fn open_relative(root: &File, relative: &Path) -> Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read;
+    use std::io::Seek;
     use std::os::unix::fs::symlink;
     use tempfile::tempdir;
 
@@ -437,22 +467,55 @@ mod tests {
         fs::write(root.join(".synancignore"), "protected\n")?;
         fs::remove_file(root.join("protected"))?;
         for _ in 0..2 {
-            let preview = Catalog::preview(&root, &catalog.db)?;
+            let preview = Catalog::preview(&root, &catalog.db, || Ok(()))?;
             assert_eq!(preview.files.len(), 3);
             assert_eq!(preview.added, ["Series/new"]);
             assert_eq!(preview.changed, ["changed"]);
             assert_eq!(preview.missing, ["old"]);
         }
-        assert!(Catalog::preview(workspace.path(), &catalog.db).is_err());
+        assert!(Catalog::preview(workspace.path(), &catalog.db, || Ok(())).is_err());
         fs::write(root.join(".synancignore"), [0xff])?;
-        assert!(Catalog::preview(&root, &catalog.db).is_err());
+        assert!(Catalog::preview(&root, &catalog.db, || Ok(())).is_err());
         assert!(fs::read(&db)? == original);
         fs::remove_file(root.join(".synancignore"))?;
         catalog.scan()?;
-        let current = Catalog::preview(&root, &catalog.db)?;
+        let current = Catalog::preview(&root, &catalog.db, || Ok(()))?;
         assert!(
             current.added.is_empty() && current.changed.is_empty() && current.missing.is_empty()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn hashes_cover_complete_chunks_and_a_partial_tail() -> Result<()> {
+        let root = tempdir()?;
+        let mut catalog = Catalog::open(root.path(), Connection::open_in_memory()?)?;
+        let mut bytes = vec![1u8; 1024 * 1024];
+        for tail in [0, 13] {
+            bytes.extend(vec![2; tail]);
+            fs::write(root.path().join("large"), &bytes)?;
+            let (manifest, _) = catalog.scan()?;
+            assert_eq!(
+                manifest.files[0].sha256,
+                format!("{:x}", Sha256::digest(&bytes))
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_preview_can_stop_mid_file() -> Result<()> {
+        let mut probe = tempfile::tempfile()?;
+        let size = 8 * 1024 * 1024;
+        probe.set_len(size)?;
+        let stamp = file_stamp(&probe.metadata()?);
+        // Cloned descriptors share the read offset. Cancel as soon as a chunk has been read.
+        let result = hash_file(probe.try_clone()?, "book", size, &stamp, &|| {
+            ensure!((&probe).stream_position()? == 0, "cancelled");
+            Ok(())
+        });
+        assert_eq!(result.unwrap_err().to_string(), "cancelled");
+        assert!((1..size).contains(&probe.stream_position()?));
         Ok(())
     }
 
