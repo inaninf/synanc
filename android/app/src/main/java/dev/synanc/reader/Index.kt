@@ -7,7 +7,7 @@ import android.database.sqlite.SQLiteOpenHelper
 import java.nio.file.Files
 import java.nio.file.Path
 
-internal class Index(context: Context) : SQLiteOpenHelper(context, "index.sqlite3", null, 4) {
+internal class Index(context: Context) : SQLiteOpenHelper(context, "index.sqlite3", null, 5) {
     init {
         setWriteAheadLoggingEnabled(true)
     }
@@ -16,10 +16,23 @@ internal class Index(context: Context) : SQLiteOpenHelper(context, "index.sqlite
         db.execSQL("CREATE TABLE folders (root TEXT PRIMARY KEY, library TEXT NOT NULL, stage TEXT NOT NULL)")
         db.execSQL("CREATE TABLE books (root TEXT, path TEXT, sha256 TEXT NOT NULL, PRIMARY KEY (root, path))")
         createPending(db)
+        createCreations(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        check(oldVersion in 1..3 && newVersion == 4) { "Unknown index version $oldVersion" }
+        check(oldVersion in 1..4 && newVersion == 5) { "Unknown index version $oldVersion" }
+        if (oldVersion < 4) upgradePending(db, oldVersion)
+        createCreations(db)
+        // The old journal did not distinguish a vacant addition from a
+        // first-sync replacement. Preserve any unclaimed file on retry.
+        db.execSQL("INSERT INTO creations SELECT root, target FROM pending WHERE target IS NOT NULL")
+    }
+
+    private fun createCreations(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE creations (root TEXT, path TEXT, PRIMARY KEY (root, path))")
+    }
+
+    private fun upgradePending(db: SQLiteDatabase, oldVersion: Int) {
         if (oldVersion == 3) {
             db.execSQL("ALTER TABLE pending ADD COLUMN direct_move INTEGER NOT NULL DEFAULT 0")
             db.execSQL("UPDATE pending SET direct_move = 1 WHERE source IS NOT NULL AND target IS NOT NULL")
@@ -105,6 +118,7 @@ internal class Index(context: Context) : SQLiteOpenHelper(context, "index.sqlite
                 val created = Files.createTempDirectory(root, ".synanc-")
                 db.delete("books", "root = ?", arrayOf(key))
                 db.delete("pending", "root = ?", arrayOf(key))
+                db.delete("creations", "root = ?", arrayOf(key))
                 db.execSQL("INSERT OR REPLACE INTO folders VALUES (?, ?, ?)",
                     arrayOf(key, library, created.fileName.toString()))
                 created
@@ -158,6 +172,28 @@ internal class Index(context: Context) : SQLiteOpenHelper(context, "index.sqlite
                     }
                     db.insertOrThrow("pending", null, row)
                 }
+
+            override fun plannedCreations(): Set<String> {
+                val names = HashSet<String>()
+                db.rawQuery("SELECT path FROM creations WHERE root = ?", arrayOf(key)).use {
+                    while (it.moveToNext()) names.add(it.getString(0))
+                }
+                return names
+            }
+
+            override fun planCreations(paths: Collection<String>) = transaction {
+                db.compileStatement("INSERT INTO creations (root, path) VALUES (?, ?)").use { insert ->
+                    insert.bindString(1, key)
+                    for (path in paths) {
+                        insert.bindString(2, path)
+                        insert.executeInsert()
+                    }
+                }
+            }
+
+            override fun clearCreations() {
+                db.delete("creations", "root = ?", arrayOf(key))
+            }
 
             override fun entries(): Map<String, String> {
                 val rows = HashMap<String, String>()

@@ -152,17 +152,18 @@ identical copies and replaces differing ones with the laptop version. A download
 staging directory on the selected volume. The app verifies the length and digest before renaming
 the file into place. A retry downloads an interrupted file from its beginning.
 
-The reader can remove a copy only after it has installed or adopted that path. It records
-one pending operation per destination. A planned rename alone gives it no claim to the
-target, even if a file there has the expected digest.
+The reader can remove a copy only after it has installed or adopted that path. Before
+transfers start, it saves the names of new files it plans to create at empty locations.
+It keeps that list until a sync succeeds and journals the individual operation in progress.
+If a file appears at a planned location, sync stops even if the contents match. Set the
+file aside on the reader and retry. This protects the other planned locations too, even if
+an unrelated download fails first.
 
 During a rename or removal, the reader moves the book into staging before forgetting its old
 path. After an interruption it rechecks an unstaged source and gives up the old name if the
 book is missing or different. Once staged, the book can finish moving without touching a new
-file at the old name. If another file appears at a planned move target, sync stops. The same
-applies if the laptop restores the old path during recovery and a reader file has taken its
-place. Retrying while the laptop still requests that path keeps the conflict intact. Move
-the other file somewhere safe on the reader, then sync again.
+file at the old name. If the laptop restores the old path during recovery and a reader file
+has taken its place, sync stops until you move that file aside.
 
 If the laptop now ignores the destination of an interrupted move or needs a directory
 there, the reader keeps the staged copy available for the new layout. It can still move
@@ -201,8 +202,10 @@ edits and removals. They check that a retry after a server restart only fetches 
 The host tests use temporary directories and a real SQLite catalog on the server. The reader
 tests use an in-memory index for generated histories and Robolectric for the Android SQLite
 index. The first run downloads an Android 14 test runtime. Tests interrupt transfers and index
-writes, including recovery of an interrupted move. Android permissions, cancellation when
-leaving the app and SQLite persistence on the reader still need an installed app.
+writes, including recovery of an interrupted move. They check both sides of SQLite commits
+and all 18 combinations of two rename targets (empty, matching or different) and an unrelated
+download succeeding or failing. Android permissions, cancellation when leaving the app and
+SQLite persistence on the reader still need an installed app.
 
 ### Exercise more sync histories
 

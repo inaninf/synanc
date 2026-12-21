@@ -178,6 +178,7 @@ private class Reader(private val root: Path, private val laptop: Laptop? = null)
         assertEquals(reader, readerFiles(root))
         assertEquals(books.associate { it.path to it.sha256 }, records.entries())
         assertNull(records.pending)
+        assertTrue(records.plannedCreations().isEmpty())
 
         val again = laptop?.scan(desired) ?: desired
         val unchanged = destination.synchronize(again, false, { error("Repeated download: $it") }, {}, {})

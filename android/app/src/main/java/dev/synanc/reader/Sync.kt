@@ -29,6 +29,11 @@ internal interface Records {
     var pending: PendingChange?
     // Commit related index writes together. Keep filesystem work outside this transaction.
     fun transaction(update: () -> Unit)
+    // These names were vacant when planned. Keep them through failed batches.
+    // Only an entry in the book index establishes ownership.
+    fun plannedCreations(): Set<String>
+    fun planCreations(paths: Collection<String>)
+    fun clearCreations()
     // An empty digest keeps the path managed but forces verification before reuse.
     fun entries(): Map<String, String>
     fun invalidate(path: String) // Only an existing row can be invalidated or restored.
@@ -183,70 +188,120 @@ internal class Destination(val root: Path, val stage: Path, val records: Records
     val retired: Path = stage.resolve("retired")
 }
 
-private fun requireVacant(target: Path) {
-    check(attributes(target) == null) { "Move the conflicting file at $target aside and run sync again." }
+private fun requireVacant(target: Path, attrs: BasicFileAttributes? = attributes(target)) {
+    check(attrs == null) { "Move the conflicting file at $target aside and run sync again." }
 }
 
-// Keep the intent while a requested target holds someone else's file. Otherwise
-// the next sync could mistake the conflict for an ordinary first-sync copy.
-private fun Destination.requireVacantIfRequested(path: String, paths: ManifestPaths) {
-    val requested = paths.files[paths.key(path)] ?: return
-    requireVacant(resolveBook(requested))
+private enum class InstallMode { CREATE, ADOPT_OR_REPLACE, MANAGED }
+
+// The operation journal describes a single rename. The plan covers every
+// target, including moves waiting for unrelated downloads to finish.
+private class InstallPlan(private val destination: Destination, private val paths: ManifestPaths) {
+    private val records = destination.records
+    private val creations = records.plannedCreations().mapTo(HashSet(), paths.key)
+
+    fun prepare(books: List<Book>, indexed: Set<String>, checkRunning: () -> Unit) {
+        val additions = mutableListOf<String>()
+        for (book in books) {
+            if (book.path in indexed) continue
+            checkRunning()
+            val name = paths.key(book.path)
+            if (name in creations) continue
+            if (attributes(destination.resolveBook(book.path)) == null) {
+                additions.add(book.path)
+                creations.add(name)
+            }
+        }
+        if (additions.isNotEmpty()) records.planCreations(additions)
+    }
+
+    private fun reserve(path: String) {
+        if (creations.add(paths.key(path))) records.planCreations(listOf(path))
+    }
+
+    fun authorize(path: String, indexedDigest: String?, target: Path, attrs: BasicFileAttributes?): InstallMode {
+        // A previous attempt may have installed this book before it stopped.
+        if (indexedDigest != null) return InstallMode.MANAGED
+        if (attrs == null) reserve(path)
+        if (paths.key(path) !in creations) return InstallMode.ADOPT_OR_REPLACE
+        requireVacant(target, attrs)
+        return InstallMode.CREATE
+    }
+
+    // Remember a newly vacant source before recovery clears its journal.
+    // The laptop may have reverted the operation while the app was stopped.
+    fun protectIfRequested(path: String) {
+        val requested = paths.files[paths.key(path)] ?: return
+        requireVacant(destination.resolveBook(requested))
+        reserve(requested)
+    }
+
+    fun mustRedirect(path: String): Boolean {
+        val name = paths.key(path)
+        return destination.layoutChanged(path, name, paths) || name in paths.ignored
+    }
+
+    // Check the new layout before trying to traverse an obsolete ancestor.
+    fun recoveryPath(path: String): Path? =
+        if (destination.layoutChanged(path, paths.key(path), paths)) null else destination.resolveBook(path)
+
+    fun finish() {
+        if (creations.isNotEmpty()) records.clearCreations()
+    }
+}
+
+private fun publishCreation(staged: Path, target: Path) {
+    requireVacant(target)
+    Files.move(staged, target)
 }
 
 // Forget the old name while our copy is still in staging. A crash can then
 // never leave a published move indistinguishable from a move that hasn't begun.
 private fun Destination.publishMove(move: PendingMove, target: Path) {
-    requireVacant(target)
     records.forget(move.from)
-    Files.move(moving, target)
+    publishCreation(moving, target)
     records.record(move.book)
 }
 
-private fun Destination.recover(paths: ManifestPaths, verified: (Path, Book) -> Boolean): Book? {
+private fun Destination.recover(plan: InstallPlan, verified: (Path, Book) -> Boolean): Book? {
     val change = records.pending ?: return null
     when (change) {
-        is PendingRemoval -> recoverRemoval(change.path, paths, verified)
+        is PendingRemoval -> recoverRemoval(change.path, plan, verified)
         is PendingAddition -> {
-            // Until the atomic rename consumes the partial file, the target isn't ours.
-            if (attributes(partial) == null) return reconcilePublished(change.book, paths, verified)
+            // Until publication consumes the partial file, the target isn't ours.
+            if (attributes(partial) == null) return reconcilePublished(change.book, plan, verified)
         }
-        is PendingMove -> return recoverMove(change, paths, verified)
+        is PendingMove -> return recoverMove(change, plan, verified)
     }
     records.pending = null
     return null
 }
 
-// An ancestor can already be a file in the new layout. Check it before
-// trying to open an obsolete child, even when the old operation is pending.
-private fun Destination.recoveryPath(path: String, paths: ManifestPaths): Path? =
-    if (layoutChanged(path, paths.key(path), paths)) null else resolveBook(path)
-
 private fun Destination.recoverRemoval(
     name: String,
-    paths: ManifestPaths,
+    plan: InstallPlan,
     verified: (Path, Book) -> Boolean,
 ) {
     val staged = attributes(retired) != null
     val digest = if (staged) null else records.entries()[name]
     if (!digest.isNullOrEmpty()) {
-        val path = recoveryPath(name, paths) ?: return records.forget(name)
+        val path = plan.recoveryPath(name) ?: return records.forget(name)
         val attrs = attributes(path)
         if (attrs?.isRegularFile == true && verified(path, Book(name, attrs.size(), digest))) return
     }
-    requireVacantIfRequested(name, paths)
+    plan.protectIfRequested(name)
     if (staged) finishRemoval(name) else records.forget(name)
 }
 
 private fun Destination.reconcilePublished(
     book: Book,
-    paths: ManifestPaths,
+    plan: InstallPlan,
     verified: (Path, Book) -> Boolean,
     source: String? = null,
 ): Book? {
-    val target = recoveryPath(book.path, paths)
+    val target = plan.recoveryPath(book.path)
     val matches = target != null && verified(target, book)
-    if (!matches) requireVacantIfRequested(book.path, paths)
+    if (!matches) plan.protectIfRequested(book.path)
     records.transaction {
         if (source != null) records.forget(source)
         if (matches) records.record(book) else records.forget(book.path)
@@ -255,11 +310,7 @@ private fun Destination.reconcilePublished(
     return book.takeIf { matches }
 }
 
-private fun Destination.redirectStagedMove(move: PendingMove, paths: ManifestPaths): PendingMove {
-    val path = move.book.path
-    val name = paths.key(path)
-    if (!layoutChanged(path, name, paths) && name !in paths.ignored) return move
-
+private fun Destination.redirectStagedMove(move: PendingMove): PendingMove {
     // The obsolete target is ignored or blocks the new layout. Use a
     // private name so the normal planner can reuse it or retire it after all
     // downloads succeed. Journal that name before moving the only copy.
@@ -274,7 +325,7 @@ private fun Destination.redirectStagedMove(move: PendingMove, paths: ManifestPat
 
 private fun Destination.recoverMove(
     move: PendingMove,
-    paths: ManifestPaths,
+    plan: InstallPlan,
     verified: (Path, Book) -> Boolean,
 ): Book? {
     val entries = records.entries()
@@ -282,24 +333,24 @@ private fun Destination.recoverMove(
     // Old direct moves recorded the target before forgetting the source.
     // New moves forget the source while the book is still in staging.
     val published = if (move.direct) move.book.path in entries else !staged && move.from !in entries
-    if (staged || published) requireVacantIfRequested(move.from, paths)
-    if (published) return reconcilePublished(move.book, paths, verified, move.from)
+    if (staged || published) plan.protectIfRequested(move.from)
+    if (published) return reconcilePublished(move.book, plan, verified, move.from)
     if (staged) {
         check(verified(moving, move.book)) { "Staged book changed at $moving" }
-        val current = redirectStagedMove(move, paths)
+        val current = if (plan.mustRedirect(move.book.path)) redirectStagedMove(move) else move
         publishMove(current, resolveBook(current.book.path, createParents = true))
         records.pending = null
         return current.book
     }
 
-    requireVacantIfRequested(move.book.path, paths)
+    plan.protectIfRequested(move.book.path)
     val ambiguous = if (move.direct) {
-        val target = recoveryPath(move.book.path, paths)
+        val target = plan.recoveryPath(move.book.path)
         target == null || attributes(target) != null
     } else false
-    val source = recoveryPath(move.from, paths)
+    val source = plan.recoveryPath(move.from)
     val intact = !ambiguous && move.from in entries && source != null && verified(source, move.book)
-    if (!intact) requireVacantIfRequested(move.from, paths)
+    if (!intact) plan.protectIfRequested(move.from)
     // Forgetting an unverified source without clearing the intent would make a
     // second recovery mistake an abandoned move for a published one.
     records.transaction {
@@ -367,7 +418,8 @@ internal fun Destination.synchronize(
     }
 
     checkRunning()
-    val recovered = recover(paths) { path, book ->
+    val plan = InstallPlan(this, paths)
+    val recovered = recover(plan) { path, book ->
         val attrs = attributes(path)
         attrs?.isRegularFile == true && verified(path, book, attrs)
     }
@@ -397,6 +449,7 @@ internal fun Destination.synchronize(
     }
 
     val moves = mutableListOf<PendingMove>()
+    plan.prepare(manifest.files, unmatched.keys, checkRunning)
     Files.deleteIfExists(partial)
     for ((index, book) in manifest.files.withIndex()) {
         checkRunning()
@@ -406,6 +459,7 @@ internal fun Destination.synchronize(
         progress(Progress(index + 1, book.path))
         val target = resolveBook(book.path, createParents = true)
         val attrs = attributes(target)
+        val mode = plan.authorize(book.path, indexedDigest, target, attrs)
         if (verified(target, book, attrs)) {
             if (!indexMatches) {
                 records.record(book)
@@ -416,7 +470,7 @@ internal fun Destination.synchronize(
         if (indexMatches) {
             // Remember the mismatch even if the download fails and the next sync skips rechecking.
             records.invalidate(book.path)
-        } else if (indexedDigest == null && attrs == null) {
+        } else if (mode == InstallMode.CREATE) {
             val from = takeMoveSource(book)
             if (from != null) {
                 moves.add(PendingMove(from, book))
@@ -436,11 +490,12 @@ internal fun Destination.synchronize(
             throw e
         }
         // From here on, a surviving partial file is evidence that publication never happened.
-        if (indexedDigest == null) records.pending = PendingAddition(book)
+        if (mode != InstallMode.MANAGED) records.pending = PendingAddition(book)
         else if (!indexMatches) records.invalidate(book.path)
-        Files.move(partial, target, ATOMIC_MOVE, REPLACE_EXISTING)
+        if (mode == InstallMode.CREATE) publishCreation(partial, target)
+        else Files.move(partial, target, ATOMIC_MOVE, REPLACE_EXISTING)
         records.record(book)
-        if (indexedDigest == null) records.pending = null
+        if (mode != InstallMode.MANAGED) records.pending = null
         counts.downloaded++
     }
     // Keep every old path in place until all downloads have succeeded.
@@ -471,5 +526,6 @@ internal fun Destination.synchronize(
             records.forget(path)
         }
     }
+    plan.finish()
     return counts
 }

@@ -20,20 +20,27 @@ internal class MemoryRecords : Records {
             field = value
         }
     private val files = HashMap<String, String>()
+    private val creations = mutableSetOf<String>()
     override fun transaction(update: () -> Unit) {
         val before = files.toMap()
+        val plans = creations.toSet()
         val change = pending
         try {
             update()
         } catch (error: Throwable) {
             files.clear()
             files.putAll(before)
+            creations.clear()
+            creations.addAll(plans)
             pending = null
             pending = change
             throw error
         }
     }
 
+    override fun plannedCreations(): Set<String> = creations.toSet()
+    override fun planCreations(paths: Collection<String>) { creations.addAll(paths) }
+    override fun clearCreations() = creations.clear()
     override fun entries(): Map<String, String> = files.toMap()
     override fun invalidate(path: String) { files.replace(path, "") }
     override fun restoreInvalidated(book: Book) { files.replace(book.path, "", book.sha256) }

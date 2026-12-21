@@ -11,6 +11,25 @@ import org.robolectric.annotation.Config
 import java.io.IOException
 import java.nio.file.Files
 
+internal fun stopAfterIntent(index: Records) = object : Records by index {
+    override var pending: PendingChange?
+        get() = index.pending
+        set(value) {
+            index.pending = value
+            if (value != null) throw IOException("after intent")
+        }
+}
+
+internal fun stopAtCommit(index: Records, after: Boolean) = object : Records by index {
+    override fun transaction(update: () -> Unit) {
+        index.transaction {
+            update()
+            if (!after) throw IOException("before commit")
+        }
+        throw IOException("after commit")
+    }
+}
+
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE)
 class IndexTest {
@@ -56,20 +75,13 @@ class IndexTest {
         val files = mapOf("a" to "copy")
         assertEquals(Counts(downloaded = 1), sync("Books", files))
         val stage = Index(RuntimeEnvironment.getApplication()).use {
-            it.bind(volume, "Books", "original").stage
+            val destination = it.bind(volume, "Books", "original")
+            destination.records.planCreations(listOf("a"))
+            destination.stage
         }
         Files.move(stage, volume.resolve("old-stage"))
         assertEquals(Counts(adopted = 1), sync("Books", files))
         assertEquals(Counts(), sync("Books", files))
-    }
-
-    private fun stopAfterIntent(index: Records) = object : Records by index {
-        override var pending: PendingChange?
-            get() = index.pending
-            set(value) {
-                index.pending = value
-                if (value != null) throw IOException("after intent")
-            }
     }
 
     private fun stopAfterInvalidation(index: Records) = object : Records by index {
@@ -336,7 +348,38 @@ class IndexTest {
 
     @Test fun upgradeReusesTheRecordedTargetOfACompletedMove() = upgrade(2, LegacyMove.RECORDED)
 
-    private fun upgrade(version: Int, move: LegacyMove) {
+    @Test fun versionFourCannotClaimAnUnpublishedAddition() {
+        val root = Files.createDirectory(volume.resolve("Books"))
+        val stage = Files.createTempDirectory(root, ".synanc-")
+        val key = root.toString()
+        val item = book("new", "story".toByteArray())
+        stage.resolve("partial").toFile().writeText("story")
+        root.resolve("new").toFile().writeText("story")
+        RuntimeEnvironment.getApplication().openOrCreateDatabase("index.sqlite3", 0, null).use { db ->
+            db.execSQL("CREATE TABLE folders (root TEXT PRIMARY KEY, library TEXT NOT NULL, stage TEXT NOT NULL)")
+            db.execSQL("CREATE TABLE books (root TEXT, path TEXT, sha256 TEXT NOT NULL, PRIMARY KEY (root, path))")
+            db.execSQL("CREATE TABLE pending (root TEXT PRIMARY KEY, source TEXT, target TEXT, " +
+                "size INTEGER, sha256 TEXT, direct_move INTEGER NOT NULL DEFAULT 0, " +
+                "CHECK (source IS NOT NULL OR target IS NOT NULL))")
+            db.execSQL("INSERT INTO folders VALUES (?, 'original', ?)", arrayOf(key, stage.fileName.toString()))
+            db.execSQL("INSERT INTO pending VALUES (?, NULL, 'new', 5, ?, 0)", arrayOf(key, item.sha256))
+            db.version = 4
+        }
+        val files = mapOf("new" to "story")
+        repeat(2) { assertThrows(IllegalStateException::class.java) { sync("Books", files) } }
+        Files.move(root.resolve("new"), root.resolve("saved"))
+        assertEquals(Counts(downloaded = 1), sync("Books", files))
+        sync("Books", emptyMap())
+        assertEquals(mapOf("saved" to "story"), readerFiles(root))
+    }
+
+    @Test fun recoveryOfAnOlderJournalCanItselfBeInterrupted() =
+        upgrade(2, LegacyMove.INTENT, interrupt = true)
+
+    @Test fun recoveringAnOlderRecordedMoveSurvivesASecondInterruption() =
+        upgrade(2, LegacyMove.RECORDED, interrupt = true)
+
+    private fun upgrade(version: Int, move: LegacyMove, interrupt: Boolean = false) {
         val context = RuntimeEnvironment.getApplication()
         val root = Files.createDirectory(volume.resolve("Books"))
         val stage = Files.createTempDirectory(root, ".synanc-")
@@ -375,6 +418,14 @@ class IndexTest {
         val finishMove = move == LegacyMove.INVALIDATED || move == LegacyMove.RECORDED
         if (move == LegacyMove.INVALIDATED) books["new"] = "story"
         if (move == LegacyMove.RECORDED) books["third"] = "story"
+        if (interrupt) {
+            for (after in listOf(false, true)) {
+                val failure = assertThrows(IOException::class.java) {
+                    sync("Books", books) { stopAtCommit(it, after) }
+                }
+                assertEquals(if (after) "after commit" else "before commit", failure.message)
+            }
+        }
         assertEquals(if (finishMove) Counts(moved = 1) else Counts(), sync("Books", books))
         assertEquals(Counts(), sync("Books", books))
         val copies = when (move) {

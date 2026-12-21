@@ -110,6 +110,7 @@ private class Card(val root: Path) {
         assertEquals(latest + preserved, readerFiles(root))
         assertEquals(batch.files.associate { it.path to it.sha256 }, records.entries())
         assertNull(records.pending)
+        assertTrue(records.plannedCreations().isEmpty())
         val again = open().synchronize(batch, false, { error("Unexpected download: $it") }, {}, {})
         assertEquals(Counts(), again)
         assertEquals(latest + preserved, readerFiles(root))
@@ -238,7 +239,9 @@ class RecoveryTest {
                 val downloads = mutableListOf<String>()
                 if (latest["edit"] != "two") downloads.add("edit")
                 if (target != null) latest[target] = edition
-                if (target == "new/title") ignored.add("new")
+                if (target == "new/title" || (stop == MoveStop.STAGED && target != "new" && random.nextBoolean())) {
+                    ignored.add("new")
+                }
                 for (name in listOf("added", "gone")) {
                     if (random.nextBoolean()) {
                         ignored.add(name)
@@ -265,8 +268,9 @@ class RecoveryTest {
                     available = false
                 }
                 if (conflictingTarget) {
-                    new.toFile().writeText("reader note")
-                    preserved["new"] = "reader note"
+                    val note = if (stop == MoveStop.PUBLISHED || random.nextBoolean()) "reader note" else edition
+                    new.toFile().writeText(note)
+                    preserved["new"] = note
                 }
                 if (target != null && target in preserved) {
                     val path = card.root.resolve(target)
