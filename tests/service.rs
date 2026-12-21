@@ -1,9 +1,11 @@
 use anyhow::{Result, ensure};
 use std::fs::{self, File, Permissions};
 use std::io::Write;
+use std::net::TcpListener;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::{Duration, Instant};
 use tempfile::{TempDir, tempdir};
 
 struct Fixture {
@@ -69,6 +71,42 @@ impl Fixture {
             String::from_utf8_lossy(&output.stderr)
         );
         Ok(String::from_utf8(output.stdout)?)
+    }
+
+    fn start_installed(&self) -> Result<Running> {
+        let child = Command::new(self.state().join("server"))
+            .arg("run-service")
+            .arg(self.state())
+            .env_clear()
+            .env("HOME", self.root())
+            .stdin(Stdio::null())
+            .spawn()?;
+        let mut running = Running(child);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            ensure!(
+                running.0.try_wait()?.is_none(),
+                "server exited during startup"
+            );
+            if self
+                .success(&["status"])?
+                .lines()
+                .any(|line| line == "Ready")
+            {
+                return Ok(running);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        anyhow::bail!("installed server did not become ready")
+    }
+}
+
+struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
 
@@ -159,7 +197,8 @@ fn failed_restart_cannot_hide_a_live_wildcard_listener() -> Result<()> {
     live.lock()?;
     write!(live, "0.0.0.0:8787")?;
     let before = fixture.success(&["status"])?;
-    assert!(before.contains("0.0.0.0:8787") && before.contains("Ready"));
+    // A legacy address-only record cannot identify the running executable.
+    assert!(before.contains("Still serving on 0.0.0.0:8787") && !before.contains("Ready"));
 
     fs::write(fixture.root().join("fail"), "")?;
     let update = fixture.command(&["install", "--listen", "127.0.0.1:9876"])?;
@@ -170,6 +209,31 @@ fn failed_restart_cannot_hide_a_live_wildcard_listener() -> Result<()> {
     assert!(!after.contains("Ready"));
     drop(live);
     assert!(fixture.success(&["status"])?.contains("Not ready"));
+    Ok(())
+}
+
+#[test]
+fn same_address_update_requires_the_new_executable_to_start() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let address = TcpListener::bind("127.0.0.1:0")?.local_addr()?.to_string();
+    fixture.success(&["install", "Reader's books & notes", "--listen", &address])?;
+    let old = fixture.start_installed()?;
+    let original = fixture.success(&["pairing", "--print-only"])?;
+    fs::write(fixture.root().join("fail"), "")?;
+    assert!(!fixture.command(&["install"])?.status.success());
+    let status = fixture.success(&["status"])?;
+    assert!(
+        status.contains(&format!("Still serving on {address}")),
+        "{status}"
+    );
+    assert!(!status.contains("Ready"));
+    let pairing = fixture.command(&["pairing", "--rotate"])?;
+    assert!(!pairing.status.success() && pairing.stdout.is_empty());
+    assert!(fixture.success(&["pairing", "--print-only"])? == original);
+    drop(old);
+    fs::remove_file(fixture.root().join("fail"))?;
+    fixture.success(&["install"])?;
+    let _updated = fixture.start_installed()?;
     Ok(())
 }
 

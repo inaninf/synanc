@@ -34,7 +34,8 @@ synanc status
 ```
 
 This restarts the service with the same library, address, certificate, reader token and hash cache.
-If activation fails, check the diagnostics from `synanc status` and retry `synanc install`.
+If activation fails, `synanc status` reports where an older server is still listening, even
+if the address stayed the same. Retry `synanc install` and wait for `Ready` before pairing.
 `synanc stop` stops the service until the next login or `synanc start`. `synanc uninstall`
 removes the login job, server copy and service settings. The CLI, books and private data remain.
 

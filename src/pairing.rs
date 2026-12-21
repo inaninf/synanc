@@ -1,3 +1,4 @@
+use crate::service::Readiness;
 use crate::{discovery, open_private_file, saved_pairing, service};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use std::io::{self, IsTerminal, Write};
@@ -26,13 +27,16 @@ fn short_code() -> Result<[u8; 8]> {
 }
 
 fn installed_listener(state: &Path) -> Result<SocketAddr> {
-    let address = service::live_address(state)?
-        .context("no installed server is ready. Check 'synanc status' or use --print-only")?;
-    ensure!(
-        address == service::settings(state)?.listen,
-        "still serving on {address}. Check 'synanc status' before pairing"
-    );
-    Ok(address)
+    let configured = service::settings(state)?.listen;
+    match service::readiness(state, configured)? {
+        Readiness::Ready => Ok(configured),
+        Readiness::Stopped => {
+            bail!("no installed server is ready. Check 'synanc status' or use --print-only")
+        }
+        Readiness::RestartRequired(address) => {
+            bail!("still serving on {address}. Check 'synanc status' before pairing")
+        }
+    }
 }
 
 pub async fn run(state: &Path, foreground: Option<SocketAddr>, rotate: bool) -> Result<()> {

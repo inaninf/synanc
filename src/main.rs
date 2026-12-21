@@ -218,8 +218,9 @@ async fn main() -> Result<()> {
                 pairing::run(&state, listen, rotate).await
             }
             Command::RunService { state } => {
+                let executable = service::Executable::running()?;
                 let config = service::settings(&state)?;
-                run_server(config, state, Startup::Managed).await
+                run_server(config, state, Startup::Managed(executable)).await
             }
             Command::Install { library, listen } => service::install(library, listen),
             Command::Status => service::status(),
@@ -245,7 +246,7 @@ async fn main() -> Result<()> {
 }
 
 enum Startup {
-    Managed,
+    Managed(service::Executable),
     Foreground,
     ShowPairing,
     Rotate,
@@ -289,8 +290,8 @@ async fn run_server(config: service::Settings, state: PathBuf, startup: Startup)
         };
         Identity::load(&mut library.identity, &state, pairing)?
     };
-    let _ready = match startup {
-        Startup::Managed => Some(service::mark_ready(&state, address)?),
+    let _ready = match &startup {
+        Startup::Managed(executable) => Some(service::mark_ready(&state, address, executable)?),
         _ => None,
     };
     eprintln!("Listening on https://{address}");

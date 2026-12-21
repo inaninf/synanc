@@ -49,32 +49,62 @@ pub fn settings(state: &Path) -> Result<Settings> {
     Ok(config)
 }
 
-// Settings can change before the supervisor replaces the running process.
-// Only trust this address while the server holds the lock.
-pub fn mark_ready(state: &Path, address: SocketAddr) -> Result<File> {
+// Install replaces the executable by atomic rename, even when its address is unchanged.
+// Capture the running file before indexing, which can take longer than an update.
+pub struct Executable(String);
+
+impl Executable {
+    fn at(path: impl AsRef<Path>) -> io::Result<Self> {
+        let metadata = fs::metadata(path)?;
+        Ok(Self(format!("{}:{}", metadata.dev(), metadata.ino())))
+    }
+
+    pub fn running() -> Result<Self> {
+        #[cfg(target_os = "linux")]
+        let path = Path::new("/proc/self/exe");
+        #[cfg(target_os = "macos")]
+        let path = env::current_exe()?;
+        Self::at(path).context("identifying the running server")
+    }
+}
+
+pub enum Readiness {
+    Stopped,
+    Ready,
+    RestartRequired(SocketAddr),
+}
+
+pub fn mark_ready(state: &Path, address: SocketAddr, executable: &Executable) -> Result<File> {
     let mut file = open_private_file(&state.join("ready.lock"))?;
     file.try_lock()
         .context("another managed server is running")?;
     file.set_len(0)?;
-    file.write_all(address.to_string().as_bytes())?;
+    let record = format!("{address} {}", executable.0);
+    file.write_all(record.as_bytes())?;
     Ok(file)
 }
 
-pub fn live_address(state: &Path) -> Result<Option<SocketAddr>> {
+pub fn readiness(state: &Path, configured: SocketAddr) -> Result<Readiness> {
     let file = match File::open(state.join("ready.lock")) {
         Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Readiness::Stopped),
         Err(e) => return Err(e.into()),
     };
     match file.try_lock_shared() {
-        Ok(()) => Ok(None),
-        Err(TryLockError::WouldBlock) => {
-            let address = io::read_to_string(file)?
-                .parse()
-                .context("reading live server address")?;
-            Ok(Some(address))
-        }
-        Err(e) => Err(e.into()),
+        Ok(()) => return Ok(Readiness::Stopped),
+        Err(TryLockError::WouldBlock) => {}
+        Err(e) => return Err(e.into()),
+    }
+    // Earlier servers wrote only the address. Still report where they are listening.
+    let record = io::read_to_string(file)?;
+    let (address, running) = record.split_once(' ').unwrap_or((&record, ""));
+    let address = address.parse().context("reading live server address")?;
+    if address == configured
+        && Executable::at(state.join(BINARY)).is_ok_and(|file| file.0 == running)
+    {
+        Ok(Readiness::Ready)
+    } else {
+        Ok(Readiness::RestartRequired(address))
     }
 }
 
@@ -168,12 +198,14 @@ pub fn status() -> Result<()> {
     let config = settings(&state)?;
     println!("Library: {}", config.library.display());
     println!("Configured address: {}", config.listen);
-    match live_address(&state)? {
-        Some(address) if address == config.listen => println!("Ready"),
-        Some(address) => {
-            println!("Still serving on {address}. Rerun 'synanc install' to apply the change.");
+    match readiness(&state, config.listen)? {
+        Readiness::Ready => println!("Ready"),
+        Readiness::RestartRequired(address) => {
+            println!(
+                "Still serving on {address} with an earlier installation. Rerun 'synanc install'."
+            );
         }
-        None => {
+        Readiness::Stopped => {
             println!("Not ready (starting or stopped)");
             Manager::new(&state)?.diagnostics(&state);
         }
