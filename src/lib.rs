@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, Transaction, params};
 use rustix::fs::{Mode, OFlags, openat};
 use serde::Serialize;
@@ -33,6 +34,13 @@ pub struct ScanStats {
     pub hashed_bytes: u64,
 }
 
+pub struct Preview {
+    pub files: Vec<Entry>,
+    pub added: Vec<String>,
+    pub changed: Vec<String>,
+    pub missing: Vec<String>,
+}
+
 struct SourceFile {
     relative: PathBuf,
     stamp: String,
@@ -52,6 +60,42 @@ pub struct Catalog {
 }
 
 impl Catalog {
+    /// Compare the current directory with cached content without updating the server's
+    /// index. A path with cached content can also be protected by an ignore rule.
+    pub fn preview(root: &Path, source: &Connection) -> Result<Preview> {
+        let mut snapshot = Connection::open_in_memory()?;
+        let result = Backup::new(source, &mut snapshot)?.step(-1)?;
+        ensure!(result == StepResult::Done, "catalog is busy, try again");
+        let mut cached = snapshot
+            .prepare("SELECT path, sha256 FROM digests WHERE stamp <> ''")?
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<HashMap<_, _>>>()?;
+        let mut catalog = Catalog::open(root, snapshot)?;
+        let (manifest, _) = catalog.scan()?;
+        let mut added = Vec::new();
+        let mut changed = Vec::new();
+        for entry in &manifest.files {
+            match cached.remove(&entry.path) {
+                None => added.push(entry.path.clone()),
+                Some(old) if old != entry.sha256 => changed.push(entry.path.clone()),
+                Some(_) => {}
+            }
+        }
+        for path in manifest.ignored {
+            cached.remove(&path);
+        }
+        let mut missing: Vec<_> = cached.into_keys().collect();
+        missing.sort_unstable();
+        Ok(Preview {
+            files: manifest.files,
+            added,
+            changed,
+            missing,
+        })
+    }
+
     /// Bind the database to this directory, rejecting a different root on subsequent opens.
     pub fn open(root: &Path, mut db: Connection) -> Result<Self> {
         let root = root.canonicalize().context("opening library directory")?;
@@ -375,6 +419,47 @@ mod tests {
     use std::io::Read;
     use std::os::unix::fs::symlink;
     use tempfile::tempdir;
+
+    #[test]
+    fn preview_compares_cached_content_without_publishing_changes() -> Result<()> {
+        let workspace = tempdir()?;
+        let root = workspace.path().join("Books");
+        fs::create_dir(&root)?;
+        for name in ["same", "changed", "old", "protected", "already gone"] {
+            fs::write(root.join(name), b"first")?;
+        }
+        let db = workspace.path().join("catalog.sqlite");
+        let mut catalog = Catalog::open(&root, Connection::open(&db)?)?;
+        catalog.scan()?;
+        fs::remove_file(root.join("already gone"))?;
+        catalog.scan()?;
+        let original = fs::read(&db)?;
+
+        fs::create_dir(root.join("Series"))?;
+        fs::rename(root.join("old"), root.join("Series/new"))?;
+        fs::write(root.join("changed"), b"other")?;
+        fs::write(root.join("same"), b"first")?;
+        fs::write(root.join(".synancignore"), "protected\n")?;
+        fs::remove_file(root.join("protected"))?;
+        for _ in 0..2 {
+            let preview = Catalog::preview(&root, &catalog.db)?;
+            assert_eq!(preview.files.len(), 3);
+            assert_eq!(preview.added, ["Series/new"]);
+            assert_eq!(preview.changed, ["changed"]);
+            assert_eq!(preview.missing, ["old"]);
+        }
+        assert!(Catalog::preview(workspace.path(), &catalog.db).is_err());
+        fs::write(root.join(".synancignore"), [0xff])?;
+        assert!(Catalog::preview(&root, &catalog.db).is_err());
+        assert!(fs::read(&db)? == original);
+        fs::remove_file(root.join(".synancignore"))?;
+        catalog.scan()?;
+        let current = Catalog::preview(&root, &catalog.db)?;
+        assert!(
+            current.added.is_empty() && current.changed.is_empty() && current.missing.is_empty()
+        );
+        Ok(())
+    }
 
     #[test]
     fn one_addition_after_restart_reads_only_the_new_book() -> Result<()> {
