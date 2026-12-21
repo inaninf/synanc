@@ -39,25 +39,79 @@ fn installed_listener(state: &Path) -> Result<SocketAddr> {
     }
 }
 
+pub struct Session {
+    _lock: std::fs::File,
+    listener: TcpListener,
+    pub address: SocketAddr,
+    pub code: [u8; 8],
+    https: SocketAddr,
+    credential: String,
+}
+
+impl Session {
+    pub async fn open(
+        state: &Path,
+        foreground: Option<SocketAddr>,
+        pairing: Pairing,
+    ) -> Result<Self> {
+        let https = match foreground {
+            Some(address) => address,
+            None => installed_listener(state)?,
+        };
+        ensure!(https.port() != 0, "supply the actual HTTPS port");
+        let lock = open_private_file(&state.join("pairing.lock"))?;
+        lock.try_lock().context("another pairing session is open")?;
+        let listener = TcpListener::bind((https.ip(), 0))
+            .await
+            .context("opening pairing listener")?;
+        let address = listener.local_addr()?;
+        let code = short_code()?;
+
+        // Reject a busy or unbindable session before revoking any working credentials.
+        let credential = read_or_rotate_pairing(state, pairing)?;
+        Ok(Self {
+            _lock: lock,
+            listener,
+            address,
+            code,
+            https,
+            credential,
+        })
+    }
+
+    pub async fn run(self, advertise: bool, cancel: impl Future<Output = ()>) -> Result<Outcome> {
+        let publisher = if advertise && self.https.is_ipv4() && !self.https.ip().is_loopback() {
+            discovery::advertise(self.https, self.address.port())
+        } else {
+            None
+        };
+        let outcome = tokio::select! {
+            result = serve(self.listener, &self.code, self.https.port(), &self.credential) =>
+                result.map(|()| Outcome::Sent),
+            _ = cancel => Ok(Outcome::Cancelled),
+        };
+        if let Some(mut helper) = publisher {
+            // wait() first closes the helper's stdin, asking it to stop publication.
+            helper
+                .wait()
+                .await
+                .context("waiting for discovery cleanup")?;
+        }
+        outcome
+    }
+}
+
+pub enum Outcome {
+    Sent,
+    Cancelled,
+}
+
 pub async fn run(state: &Path, foreground: Option<SocketAddr>, pairing: Pairing) -> Result<()> {
-    let https = match foreground {
-        Some(address) => address,
-        None => installed_listener(state)?,
-    };
-    ensure!(https.port() != 0, "supply the actual HTTPS port");
-    let lock = open_private_file(&state.join("pairing.lock"))?;
-    lock.try_lock().context("another pairing session is open")?;
-    let listener = TcpListener::bind((https.ip(), 0))
-        .await
-        .context("opening pairing listener")?;
-    let address = listener.local_addr()?;
-    let code = short_code()?;
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
     let mut hangup = signal(SignalKind::hangup())?;
-
-    // Reject a busy or unbindable session before revoking any working credentials.
-    let credential = read_or_rotate_pairing(state, pairing)?;
+    let session = Session::open(state, foreground, pairing).await?;
+    let address = session.address;
     if address.ip().is_unspecified() {
         eprintln!(
             "For manual pairing, use the laptop's Wi-Fi address with port {}.",
@@ -66,30 +120,21 @@ pub async fn run(state: &Path, foreground: Option<SocketAddr>, pairing: Pairing)
     } else {
         eprintln!("Pairing address: {address}");
     }
-    let publisher = if io::stdout().is_terminal() && https.is_ipv4() && !https.ip().is_loopback() {
-        discovery::advertise(https, address.port())
-    } else {
-        None
-    };
     eprintln!("Enter this code on the reader within two minutes. Three attempts. Ctrl-C cancels.");
-    println!("{}", std::str::from_utf8(&code)?);
+    println!("{}", std::str::from_utf8(&session.code)?);
     io::stdout().flush()?;
 
-    let outcome = tokio::select! {
-        result = serve(listener, &code, https.port(), &credential) =>
-            result.map(|()| eprintln!("Pairing credentials sent.")),
-        _ = interrupt.recv() => Ok(()),
-        _ = terminate.recv() => Ok(()),
-        _ = hangup.recv() => Ok(()),
+    let cancel = async {
+        tokio::select! {
+            _ = interrupt.recv() => (),
+            _ = terminate.recv() => (),
+            _ = hangup.recv() => (),
+        }
     };
-    if let Some(mut helper) = publisher {
-        // wait() first closes the helper's stdin, asking it to stop publication.
-        helper
-            .wait()
-            .await
-            .context("waiting for discovery cleanup")?;
+    if let Outcome::Sent = session.run(io::stdout().is_terminal(), cancel).await? {
+        eprintln!("Pairing credentials sent.");
     }
-    outcome
+    Ok(())
 }
 
 async fn serve(listener: TcpListener, code: &[u8; 8], port: u16, credential: &str) -> Result<()> {
@@ -145,6 +190,31 @@ async fn authorize(
 mod tests {
     use super::*;
     use tokio::time::Instant;
+
+    #[tokio::test]
+    async fn cancellation_releases_the_listener_and_pairing_lock() -> Result<()> {
+        let state = tempfile::tempdir()?;
+        let lock_path = state.path().join("pairing.lock");
+        let lock = open_private_file(&lock_path)?;
+        lock.try_lock()?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        let session = Session {
+            _lock: lock,
+            listener,
+            address,
+            code: *b"01234567",
+            https: "127.0.0.1:8787".parse()?,
+            credential: "a".repeat(64),
+        };
+        assert!(matches!(
+            session.run(false, async {}).await?,
+            Outcome::Cancelled
+        ));
+        open_private_file(&lock_path)?.try_lock()?;
+        TcpListener::bind(address).await?;
+        Ok(())
+    }
 
     #[tokio::test(start_paused = true)]
     async fn unused_session_expires_and_drops_the_listener() -> Result<()> {
