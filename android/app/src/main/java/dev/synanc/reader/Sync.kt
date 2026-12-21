@@ -164,6 +164,7 @@ private fun verifyContents(
     book: Book,
     buffer: ByteArray,
     checkRunning: () -> Unit,
+    timings: SyncTimings?,
     copyTo: OutputStream? = null,
 ): Boolean {
     val digest = MessageDigest.getInstance("SHA-256")
@@ -172,6 +173,10 @@ private fun verifyContents(
         checkRunning()
         val count = input.read(buffer)
         if (count < 0) break
+        if (timings != null) {
+            if (copyTo == null) timings.verifiedBytes += count
+            else timings.downloadedBytes += count
+        }
         total += count
         if (total > book.size) return false
         digest.update(buffer, 0, count)
@@ -182,7 +187,13 @@ private fun verifyContents(
 
 internal data class Progress(val position: Int, val path: String, val totalMoves: Int = 0)
 
-internal class Destination(val root: Path, val stage: Path, val records: Records) {
+internal class Destination(
+    val root: Path,
+    val stage: Path,
+    records: Records,
+    val timings: SyncTimings? = null,
+) {
+    val records = if (timings == null) records else TimedRecords(records, timings)
     val partial: Path = stage.resolve("partial")
     val moving: Path = stage.resolve("moving")
     val retired: Path = stage.resolve("retired")
@@ -402,7 +413,7 @@ internal fun Destination.synchronize(
     openBlob: (Book) -> InputStream,
     checkRunning: () -> Unit,
     progress: (Progress) -> Unit,
-): Counts {
+): Counts = timings.measure(Step.FILES) {
     val upperStage = stage.resolveSibling(stage.fileName.toString().uppercase(Locale.ROOT))
     val foldCase = Files.exists(upperStage, NOFOLLOW_LINKS) && Files.isSameFile(upperStage, stage)
     fun key(path: String) = if (foldCase) path.uppercase(Locale.ROOT).lowercase(Locale.ROOT) else path
@@ -412,8 +423,10 @@ internal fun Destination.synchronize(
     fun verified(path: Path, book: Book, attrs: BasicFileAttributes? = attributes(path)): Boolean {
         if (attrs == null) return false
         require(attrs.isRegularFile) { "Expected a regular file at $path" }
-        return attrs.size() == book.size && Files.newInputStream(path, NOFOLLOW_LINKS).use {
-            verifyContents(it, book, buffer, checkRunning)
+        return attrs.size() == book.size && timings.measure(Step.VERIFY) {
+            Files.newInputStream(path, NOFOLLOW_LINKS).use {
+                verifyContents(it, book, buffer, checkRunning, timings)
+            }
         }
     }
 
@@ -478,9 +491,11 @@ internal fun Destination.synchronize(
             }
         }
         try {
-            val downloadMatches = openBlob(book).use { input ->
-                Files.newOutputStream(partial, CREATE_NEW, WRITE).use { output ->
-                    verifyContents(input, book, buffer, checkRunning, copyTo = output)
+            val downloadMatches = timings.measure(Step.DOWNLOAD) {
+                openBlob(book).use { input ->
+                    Files.newOutputStream(partial, CREATE_NEW, WRITE).use { output ->
+                        verifyContents(input, book, buffer, checkRunning, timings, copyTo = output)
+                    }
                 }
             }
             check(downloadMatches) { "Downloaded content did not match ${book.path}. Run sync again." }
@@ -527,5 +542,5 @@ internal fun Destination.synchronize(
         }
     }
     plan.finish()
-    return counts
+    counts
 }

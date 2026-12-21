@@ -227,6 +227,14 @@ file metadata and hashes only files whose metadata changed. The reader trusts pr
 files and fetches changed content. Select "Recheck previously synced files" to repair books
 edited or deleted on the reader.
 
+Select "Show sync timings" before syncing to see where the last attempt spent time, even
+if it stopped early. Manifest time includes the laptop scan, transfer and parsing. Local
+checks count bytes read to verify books. Downloads count received book bytes and include
+hashing and writing to staging. Planning and files covers path checks, moves and removals.
+Index and setup includes opening the folder and SQLite operations. The times do not overlap.
+The breakdown disappears on the next sync or when the screen is recreated. It contains
+no filenames and is neither saved nor sent to the laptop.
+
 For a rename or move to a new path, synanc checks the old managed copy against the laptop's
 digest. If it matches, synanc moves the file locally after the downloads finish. Missing or
 changed copies are downloaded. Removing a laptop file removes its previously managed copy.

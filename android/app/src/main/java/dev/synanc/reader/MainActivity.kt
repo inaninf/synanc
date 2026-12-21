@@ -13,6 +13,7 @@ import android.os.SystemClock
 import android.os.storage.StorageManager
 import android.os.storage.StorageVolume
 import android.provider.Settings
+import android.text.format.Formatter
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
@@ -32,6 +33,7 @@ class MainActivity : Activity() {
     private lateinit var volume: Spinner
     private var volumes = emptyList<StorageVolume>()
     private lateinit var verify: CheckBox
+    private lateinit var showTimings: CheckBox
     private lateinit var sync: Button
     private lateinit var status: TextView
     private var activeSync: Remote? = null
@@ -47,6 +49,7 @@ class MainActivity : Activity() {
         volume = findViewById(R.id.volume)
         folder = findViewById(R.id.folder)
         verify = findViewById(R.id.verify)
+        showTimings = findViewById(R.id.timings)
         sync = findViewById(R.id.sync)
         status = findViewById(R.id.status)
         laptop = LaptopPanel(this, prefs, worker, ::wifi, ::showSyncSettings)
@@ -139,7 +142,7 @@ class MainActivity : Activity() {
 
     private fun setEditingEnabled(enabled: Boolean) {
         laptop.setEditingEnabled(enabled)
-        for (field in listOf(volume, folder, verify)) field.isEnabled = enabled
+        for (field in listOf(volume, folder, verify, showTimings)) field.isEnabled = enabled
     }
 
     private fun wifi(): Network? {
@@ -148,6 +151,18 @@ class MainActivity : Activity() {
         return network.takeIf {
             manager.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
         }
+    }
+
+    private fun formatTimings(timings: SyncTimings): String {
+        val verified = Formatter.formatShortFileSize(this, timings.verifiedBytes)
+        val downloaded = Formatter.formatShortFileSize(this, timings.downloadedBytes)
+        return listOf(
+            getString(R.string.time_manifest, timings.millis(Step.MANIFEST)),
+            getString(R.string.time_verify, timings.millis(Step.VERIFY), verified),
+            getString(R.string.time_download, timings.millis(Step.DOWNLOAD), downloaded),
+            getString(R.string.time_files, timings.millis(Step.FILES)),
+            getString(R.string.time_index, timings.millis(Step.INDEX)),
+        ).joinToString("\n")
     }
 
     private fun startSync() {
@@ -160,6 +175,7 @@ class MainActivity : Activity() {
             val code = requireNotNull(prefs.getString("pairing", null))
             val remote = Remote(host, code) { network.openConnection(it, Proxy.NO_PROXY) }
             val verifyAll = verify.isChecked
+            val timings = if (showTimings.isChecked) SyncTimings() else null
             prefs.edit().putString("folder", folderName)
                 .putString("volume", selected.toString()).apply()
             activeSync = remote
@@ -170,13 +186,13 @@ class MainActivity : Activity() {
             worker.execute {
                 val start = SystemClock.elapsedRealtime()
                 val result = try {
-                    val manifest = remote.manifest()
+                    val manifest = remote.manifest(timings)
                     remote.checkRunning()
                     prefs.edit().putString("address", host).apply()
                     val storage = selected.toPath().toRealPath()
                     var lastUpdate = 0L
                     val counts = Index(applicationContext).use { index ->
-                        val destination = index.bind(storage, folderName, manifest.library)
+                        val destination = index.bind(storage, folderName, manifest.library, timings)
                         destination.synchronize(manifest, verifyAll, remote::blob, remote::checkRunning) { progress ->
                             val now = SystemClock.elapsedRealtime()
                             if (now - lastUpdate >= 1000) {
@@ -204,7 +220,7 @@ class MainActivity : Activity() {
                         setEditingEnabled(true)
                         sync.isEnabled = true
                         sync.setText(R.string.sync)
-                        status.text = result
+                        status.text = if (timings == null) result else "$result\n\n${formatTimings(timings)}"
                     }
                 }
             }

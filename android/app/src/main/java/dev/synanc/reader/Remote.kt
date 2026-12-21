@@ -135,7 +135,7 @@ internal class Remote(address: String, code: String, private val connect: (URL) 
         }
     }
 
-    fun manifest(): Manifest {
+    fun manifest(timings: SyncTimings? = null): Manifest = timings.measure(Step.MANIFEST) {
         val json = open("/v1/manifest").bufferedReader(Charsets.UTF_8).use { JSONObject(it.readText()) }
         require(json.getInt("version") == 1) { "Unsupported laptop protocol version" }
         val library = json.getString("library")
@@ -146,7 +146,7 @@ internal class Remote(address: String, code: String, private val connect: (URL) 
             Book(entry.getString("path"), entry.getLong("size"), entry.getString("sha256"))
         }
         val ignored = json.getJSONArray("ignored")
-        return Manifest(library, books, (0 until ignored.length()).map { ignored.getString(it) }.toSet())
+        Manifest(library, books, (0 until ignored.length()).map { ignored.getString(it) }.toSet())
     }
 
     fun blob(book: Book): InputStream = open("/v1/blobs/${book.sha256}")

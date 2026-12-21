@@ -95,7 +95,12 @@ internal class Index(context: Context) : SQLiteOpenHelper(context, "index.sqlite
         return root
     }
 
-    fun bind(volume: Path, folder: String, library: String): Destination {
+    fun bind(
+        volume: Path,
+        folder: String,
+        library: String,
+        timings: SyncTimings? = null,
+    ): Destination = timings.measure(Step.INDEX) {
         val db = writableDatabase
         db.beginTransaction()
         val root: Path
@@ -225,6 +230,6 @@ internal class Index(context: Context) : SQLiteOpenHelper(context, "index.sqlite
                 db.delete("books", "root = ? AND path = ?", arrayOf(key, path))
             }
         }
-        return Destination(root, stage, records)
+        Destination(root, stage, records, timings)
     }
 }

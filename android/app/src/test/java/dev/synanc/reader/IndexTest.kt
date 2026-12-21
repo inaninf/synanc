@@ -36,6 +36,23 @@ class IndexTest {
     @get:Rule val temp = TemporaryFolder()
     private val volume get() = temp.root.toPath().toRealPath()
 
+    @Test fun timedSyncCommitsToTheSameIndexAsAnOrdinarySync() {
+        val file = book("one", "original".toByteArray())
+        var ticks = 0L
+        val timings = SyncTimings { ++ticks * 1_000_000 }
+        Index(RuntimeEnvironment.getApplication()).use { index ->
+            val destination = index.bind(volume, "Books", "original", timings)
+            val setup = timings.millis(Step.INDEX)
+            assertTrue(setup > 0)
+            val counts = destination.synchronize(Manifest("original", listOf(file), emptySet()), false,
+                { "original".byteInputStream() }, {}, {})
+            assertEquals(Counts(downloaded = 1), counts)
+            assertTrue(timings.millis(Step.INDEX) > setup)
+            assertEquals(file.size, timings.downloadedBytes)
+        }
+        assertEquals(Counts(), sync("Books", mapOf("one" to "original")))
+    }
+
     private fun sync(
         folder: String,
         files: Map<String, String>,

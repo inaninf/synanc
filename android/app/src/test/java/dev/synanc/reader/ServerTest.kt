@@ -160,7 +160,10 @@ class ServerTest {
                 assertEquals(server.address.removePrefix("https://"), paired.address)
                 assertTrue(paired.credential == server.pairing)
                 val remote = Remote(paired.address, paired.credential) { it.openConnection(Proxy.NO_PROXY) }
-                val book = remote.manifest().files.single()
+                var ticks = 0L
+                val timings = SyncTimings { ++ticks * 1_000_000 }
+                val book = remote.manifest(timings).files.single()
+                assertEquals(1L, timings.millis(Step.MANIFEST))
                 assertArrayEquals(bytes, remote.blob(book).use { it.readBytes() })
             }
         }

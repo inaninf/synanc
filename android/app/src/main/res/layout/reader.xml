@@ -61,6 +61,14 @@
                 android:text="@string/recheck"
                 android:textSize="16sp" />
 
+            <CheckBox
+                android:id="@+id/timings"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:minHeight="48dp"
+                android:text="@string/show_timings"
+                android:textSize="16sp" />
+
             <Button
                 android:id="@+id/sync"
                 style="@style/PrimaryAction"
