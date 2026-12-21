@@ -16,7 +16,7 @@ internal class PairingSocket(private val socket: Socket) {
     private var deadline = 0L
 
     fun receive(address: String, digits: String, resolve: (String) -> Array<InetAddress>): PairedLaptop {
-        val help = "Enter the pairing address and temporary port shown by synanc pairing."
+        val help = "Enter the laptop address and the temporary port shown with the eight digits."
         val origin = laptopOrigin(address, help)
         require(origin.port > 0) { help }
         require(digits.length == 8 && digits.all { it in '0'..'9' }) { "Enter all eight digits." }

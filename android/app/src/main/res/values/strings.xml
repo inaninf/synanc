@@ -3,7 +3,7 @@
     <string name="address">Laptop address and port</string>
     <string name="browse">Browse</string>
     <string name="nearby">Nearby laptops</string>
-    <string name="nearby_help">Run <b>synanc pairing</b> on your laptop and leave the terminal open.</string>
+    <string name="nearby_help">Click <b>Pair reader</b> on the laptop or run <b>synanc pairing</b>.</string>
     <string name="searching">Searching on Wi-Fi&#8230;</string>
     <string name="select_laptop">Select a laptop to fill in its address.</string>
     <string name="resolving">Looking up the address&#8230;</string>
@@ -11,7 +11,7 @@
     <string name="browse_failed">Could not find an address. Try Browse again or enter the address manually.</string>
     <string name="wifi_required">Connect to Wi-Fi first.</string>
     <string name="pair_address">Pairing address and port</string>
-    <string name="setup_short">Run <b>synanc pairing</b> on the laptop. Tap Browse and enter the eight digits.</string>
+    <string name="setup_short">Click <b>Pair reader</b> on the laptop. Tap Browse and enter the eight digits.</string>
     <string name="setup_long">Run <b>synanc pairing --print-only</b> and enter the HTTPS address and long code.</string>
     <string name="short_code">8-digit code</string>
     <string name="enter_digits">Enter all eight digits from the laptop.</string>
@@ -21,7 +21,7 @@
     <string name="pair">Pair laptop</string>
     <string name="pair_again">Pair again</string>
     <string name="pairing_busy">Pairing&#8230;</string>
-    <string name="pair_failed">Check the digits. If the code expired, run synanc pairing and browse again.</string>
+    <string name="pair_failed">Check the digits. If the code expired, start pairing again on the laptop.</string>
     <string name="paired">Paired. Choose a book folder and tap Sync.</string>
     <string name="paired_permission">Paired. Allow file access before syncing the selected folder.</string>
     <string name="volume">Storage volume</string>
