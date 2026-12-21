@@ -62,7 +62,7 @@ private class Card(val root: Path) {
         open().synchronize(manifest(original), false, { original.getValue(it.path).byteInputStream() }, {}, {})
     }
 
-    fun interrupt(write: String, after: Boolean, recovering: Boolean = false) {
+    fun interrupt(write: String, after: Boolean, recoveringFrom: String? = null) {
         val destination = open(StopAtWrite(records, write, after))
         assertThrows(Stopped::class.java) {
             destination.synchronize(manifest(update, setOf("ignored")), false, {
@@ -79,11 +79,11 @@ private class Card(val root: Path) {
             "start addition" -> listOf(original + extras)
             "record added", "clear addition", "invalidate edit" -> listOf(beforeEdit)
             "record edit", "start move", "invalidate old", "restore old" -> listOf(beforeMove)
-            "clear move" -> if (recovering) listOf(beforeMove, beforeRemoval) else listOf(beforeRemoval)
-            "forget old" -> if (Files.exists(destination.moving)) {
+            "clear move" -> if (recoveringFrom == "invalidate old") listOf(beforeMove) else listOf(beforeRemoval)
+            "forget old" -> if (recoveringFrom == "record new") listOf(beforeRemoval) else {
                 assertEquals("copy", destination.moving.toFile().readText())
                 listOf(beforeMove - "old")
-            } else listOf(beforeRemoval)
+            }
             "record new", "start removal" -> listOf(beforeRemoval)
             // The index can return ignored and removed names in either order.
             "forget ignored" -> listOf(beforeRemoval, complete)
@@ -94,20 +94,25 @@ private class Card(val root: Path) {
         assertTrue("Expected one of $possible, found $files", files in possible)
     }
 
-    fun retry(latest: Map<String, String>, downloads: Collection<String>) {
+    fun retry(
+        latest: Map<String, String>,
+        downloads: Collection<String>,
+        ignored: Set<String> = setOf("ignored"),
+        preserved: Map<String, String> = extras,
+    ) {
         val requested = mutableListOf<String>()
-        val batch = manifest(latest, setOf("ignored"))
+        val batch = manifest(latest, ignored)
         open().synchronize(batch, false, {
             requested.add(it.path)
             latest.getValue(it.path).byteInputStream()
         }, {}, {})
         assertEquals(downloads.sorted(), requested.sorted())
-        assertEquals(latest + extras, readerFiles(root))
+        assertEquals(latest + preserved, readerFiles(root))
         assertEquals(batch.files.associate { it.path to it.sha256 }, records.entries())
         assertNull(records.pending)
         val again = open().synchronize(batch, false, { error("Unexpected download: $it") }, {}, {})
         assertEquals(Counts(), again)
-        assertEquals(latest + extras, readerFiles(root))
+        assertEquals(latest + preserved, readerFiles(root))
     }
 }
 
@@ -197,11 +202,91 @@ class RecoveryTest {
             for (write in recovery + "clear move") for (after in listOf(false, true)) {
                 trial("Stopped at $stop, interrupt recovery at $write (after=$after)") { card ->
                     card.interrupt(stop, after = stop == "invalidate old")
-                    card.interrupt(write, after, recovering = true)
+                    card.interrupt(write, after, recoveringFrom = stop)
                     card.retry(update, emptyList())
                 }
             }
         }
+    }
+
+    private enum class MoveStop(val write: String) {
+        AT_SOURCE("invalidate old"), STAGED("forget old"), PUBLISHED("record new")
+    }
+
+    @Test fun readerEditsAndLaptopUpdatesBetweenMoveAndRetry() {
+        val seeds = historySeeds(64)
+        val stops = mutableMapOf<MoveStop, Int>()
+        var conflicts = 0
+        var reshaped = 0
+        var reused = 0
+        for (seed in seeds) {
+            val random = Random(seed)
+            val stop = MoveStop.entries.random(random)
+            val after = random.nextBoolean()
+            val target = listOf("new", "new/title", "Author/Series/next", null).random(random)
+            val edition = if (random.nextBoolean()) "copy" else "revised"
+            val conflict = target == "new" && random.nextBoolean()
+            val description = "SYNANC_TEST_SEED=$seed stop=$stop after=$after target=$target edition=$edition"
+            trial(description) { card ->
+                card.interrupt(stop.write, after)
+                val old = card.root.resolve("old")
+                val new = card.root.resolve("new")
+                val preserved = extras.toMutableMap()
+                val ignored = mutableSetOf("ignored")
+                val latest = mutableMapOf("edit" to listOf("one", "two", "three").random(random))
+                val downloads = mutableListOf<String>()
+                if (latest["edit"] != "two") downloads.add("edit")
+                if (target != null) latest[target] = edition
+                if (target == "new/title") ignored.add("new")
+                for (name in listOf("added", "gone")) {
+                    if (random.nextBoolean()) {
+                        ignored.add(name)
+                        preserved[name] = name
+                    }
+                }
+
+                // Only the original book can supply a local move. A reader copy at
+                // a vacated name is independent even when its contents are identical.
+                var available = true
+                if (stop == MoveStop.AT_SOURCE && random.nextBoolean()) {
+                    Files.move(old, card.root.resolve("saved"))
+                    preserved["saved"] = "copy"
+                    available = false
+                }
+                if (stop != MoveStop.AT_SOURCE || !available) {
+                    val text = if (stop == MoveStop.AT_SOURCE || random.nextBoolean()) "note" else "copy"
+                    old.toFile().writeText(text)
+                    preserved["old"] = text
+                }
+                if (stop == MoveStop.PUBLISHED && (conflict || target == "new/title")) {
+                    Files.move(new, card.root.resolve("saved"))
+                    preserved["saved"] = "copy"
+                    available = false
+                }
+                if (conflict) {
+                    new.toFile().writeText("reader note")
+                    repeat(2) {
+                        assertThrows(IllegalStateException::class.java) {
+                            card.open().synchronize(manifest(latest, ignored), false, {
+                                throw AssertionError("Downloaded before resolving the conflict")
+                            }, {}, {})
+                        }
+                        assertEquals("reader note", new.toFile().readText())
+                    }
+                    Files.move(new, card.root.resolve("notes"))
+                    preserved["notes"] = "reader note"
+                }
+
+                if (target != null && (!available || edition != "copy")) downloads.add(target)
+                card.retry(latest, downloads, ignored, preserved)
+                card.retry(emptyMap(), emptyList(), emptySet(), preserved)
+                stops[stop] = (stops[stop] ?: 0) + 1
+                if (conflict) conflicts++
+                if (target == "new/title") reshaped++
+                if (target != null && available && edition == "copy") reused++
+            }
+        }
+        println("Checked move histories $seeds: $stops, conflicts=$conflicts, reshaped=$reshaped, reused=$reused")
     }
 
     @Test fun aStagedBookSurvivesAnUnavailableEditionInANewDirectory() {

@@ -205,15 +205,18 @@ leaving the app and SQLite persistence on the reader still need an installed app
 
 ### Exercise more sync histories
 
-The default tests generate 32 Rust catalog histories and 64 Kotlin reader histories. Each history
-applies several batches of changes to one library. The tests check the files and transfers against
-an independent model after each batch. The loopback suite also runs four reader histories over HTTPS.
+The default tests generate 32 Rust catalog histories and 64 Kotlin histories per reader test.
+The batch tests check files and transfers against an independent model after each update.
+The recovery tests interrupt a rename, change the laptop and reader independently, then retry.
+They also remove the remaining laptop files to check that reader-only copies survive cleanup.
+The loopback suite runs four reader histories over HTTPS.
 
 To run a longer sample from the repository root, choose a positive case count.
 
 ```sh
 SYNANC_TEST_CASES=2000 cargo test --locked --test catalog_history
-SYNANC_TEST_CASES=2000 ./android/gradlew -p android testDebugUnitTest --tests '*.HistoryTest'
+SYNANC_TEST_CASES=2000 ./android/gradlew -p android testDebugUnitTest \
+    --tests '*.HistoryTest' --tests '*.RecoveryTest'
 ```
 
 To replay a failure, use the same revision and set `SYNANC_TEST_SEED` to the reported number.
@@ -222,7 +225,8 @@ The last command replays a reader history against the release server built above
 
 ```sh
 SYNANC_TEST_SEED=48 cargo test --locked --test catalog_history
-SYNANC_TEST_SEED=25 ./android/gradlew -p android testDebugUnitTest --tests '*.HistoryTest'
+SYNANC_TEST_SEED=25 ./android/gradlew -p android testDebugUnitTest \
+    --tests '*.HistoryTest' --tests '*.RecoveryTest'
 SYNANC_TEST_SEED=25 SYNANC_TEST_SERVER="$PWD/target/release/synanc" \
     ./android/gradlew -p android testDebugUnitTest --tests '*.ServerTest.generatedHistoriesOverHttps'
 ```
