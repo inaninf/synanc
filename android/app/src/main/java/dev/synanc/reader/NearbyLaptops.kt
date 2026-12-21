@@ -14,7 +14,7 @@ internal class NearbyLaptops(
     private val activity: Activity,
     private val network: Network,
     private val choose: (String) -> Unit,
-) : NsdManager.DiscoveryListener, NsdManager.ResolveListener {
+) : NsdManager.DiscoveryListener {
     private val manager = activity.getSystemService(NsdManager::class.java)
     private lateinit var status: TextView
     private lateinit var list: ListView
@@ -69,7 +69,7 @@ internal class NearbyLaptops(
         }
         if (resolving && Build.VERSION.SDK_INT >= 34) {
             try {
-                manager.stopServiceResolution(this)
+                manager.stopServiceResolution(resolver)
             } catch (_: IllegalArgumentException) {
                 // Android already finished the lookup and released its listener.
             }
@@ -124,7 +124,7 @@ internal class NearbyLaptops(
         status.setText(R.string.resolving)
         list.isEnabled = false
         try {
-            manager.resolveService(info, this)
+            manager.resolveService(info, resolver)
             resolving = true
             status.postDelayed(timeout, 10_000)
         } catch (_: RuntimeException) {
@@ -132,18 +132,21 @@ internal class NearbyLaptops(
         }
     }
 
-    override fun onResolveFailed(info: NsdServiceInfo, error: Int) = activity.runOnUiThread {
-        if (resolving) fail()
-    }
+    // Discovery stops asynchronously. Its listener may still be registered during the lookup.
+    private val resolver = object : NsdManager.ResolveListener {
+        override fun onResolveFailed(info: NsdServiceInfo, error: Int) = activity.runOnUiThread {
+            if (resolving) fail()
+        }
 
-    @Suppress("DEPRECATION")
-    override fun onServiceResolved(info: NsdServiceInfo) = activity.runOnUiThread {
-        if (!resolving || !dialog.isShowing) return@runOnUiThread
-        resolving = false
-        val addresses = if (Build.VERSION.SDK_INT >= 34) info.hostAddresses else listOfNotNull(info.host)
-        val host = info.attributes["host"]
-        val address = nearbyAddress(host, addresses, info.port) ?: return@runOnUiThread fail()
-        dismiss()
-        choose(address)
+        @Suppress("DEPRECATION")
+        override fun onServiceResolved(info: NsdServiceInfo) = activity.runOnUiThread {
+            if (!resolving || !dialog.isShowing) return@runOnUiThread
+            resolving = false
+            val addresses = if (Build.VERSION.SDK_INT >= 34) info.hostAddresses else listOfNotNull(info.host)
+            val address = nearbyAddress(info.attributes["host"], addresses, info.port)
+                ?: return@runOnUiThread fail()
+            dismiss()
+            choose(address)
+        }
     }
 }
