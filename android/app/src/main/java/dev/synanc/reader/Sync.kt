@@ -14,6 +14,7 @@ import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 import java.text.Normalizer
 import java.util.Locale
+import java.util.UUID
 
 internal data class Book(val path: String, val size: Long, val sha256: String)
 internal data class Manifest(val library: String, val files: List<Book>, val ignored: Set<String>)
@@ -244,6 +245,22 @@ private fun Destination.reconcilePublished(
     return book.takeIf { matches }
 }
 
+private fun Destination.redirectStagedMove(move: PendingMove, paths: ManifestPaths): PendingMove {
+    val path = move.book.path
+    if (!layoutChanged(path, paths.key(path), paths)) return move
+
+    // The obsolete target would block the new layout. Keep the book under a
+    // private name so the normal planner can reuse it or retire it after all
+    // downloads succeed. Journal that name before moving the only copy.
+    val held = move.book.copy(path = "${stage.fileName}/held-${UUID.randomUUID()}")
+    val redirected = move.copy(book = held)
+    records.transaction {
+        records.pending = null
+        records.pending = redirected
+    }
+    return redirected
+}
+
 private fun Destination.recoverMove(
     move: PendingMove,
     paths: ManifestPaths,
@@ -257,9 +274,10 @@ private fun Destination.recoverMove(
     } else {
         if (attributes(moving) != null) {
             check(verified(moving, move.book)) { "Staged book changed at $moving" }
-            publishMove(move, resolveBook(move.book.path, createParents = true))
+            val current = redirectStagedMove(move, paths)
+            publishMove(current, resolveBook(current.book.path, createParents = true))
             records.pending = null
-            return move.book
+            return current.book
         }
         // The new protocol forgets the source while the book is still in staging.
         if (move.from !in entries) return reconcilePublished(move.book, paths, verified, move.from)

@@ -179,15 +179,51 @@ class IndexTest {
         assertEquals(latest, readerFiles(root))
     }
 
-    @Test fun stagedMoveSurvivesReopeningWithBothNamesReused() {
-        sync("Books", mapOf("old" to "story"))
+    private fun interruptStagedMove(folder: String, target: String, afterForget: Boolean = false) {
+        sync(folder, mapOf("old" to "story"))
         assertThrows(IOException::class.java) {
-            sync("Books", mapOf("new" to "story")) { index ->
+            sync(folder, mapOf(target to "story")) { index ->
                 object : Records by index {
-                    override fun forget(path: String) = throw IOException("index unavailable")
+                    override fun forget(path: String) {
+                        if (afterForget) index.forget(path)
+                        throw IOException("index unavailable")
+                    }
                 }
             }
         }
+    }
+
+    @Test fun stagedMoveFollowsTheCurrentLayoutEvenIfRecoveryIsInterrupted() {
+        for ((first, next) in listOf("Shelf" to "Shelf/title", "Shelf/title" to "Shelf")) {
+            for (afterForget in listOf(false, true)) {
+                val folder = "Books-${first.length}-$afterForget"
+                val root = volume.resolve(folder)
+                interruptStagedMove(folder, first, afterForget)
+                val shelf = root.resolve("Shelf")
+                if (first == "Shelf") shelf.toFile().writeText("notes")
+                else shelf.resolve("notes").toFile().writeText("notes")
+                val latest = mapOf(next to "story")
+                val conflict = assertThrows(RuntimeException::class.java) { sync(folder, latest) }
+                assertTrue(conflict.message.orEmpty().contains("Shelf"))
+                Files.move(shelf, root.resolve("saved"))
+                root.resolve("old").toFile().writeText("reader copy")
+                assertThrows(IOException::class.java) {
+                    sync(folder, latest) { index ->
+                        object : Records by index {
+                            override fun record(book: Book) = throw IOException("index unavailable")
+                        }
+                    }
+                }
+                assertEquals(0, sync(folder, latest).downloaded)
+                assertEquals(Counts(), sync(folder, latest))
+                val saved = if (first == "Shelf") "saved" else "saved/notes"
+                assertEquals(latest + (saved to "notes") + ("old" to "reader copy"), readerFiles(root))
+            }
+        }
+    }
+
+    @Test fun stagedMoveSurvivesReopeningWithBothNamesReused() {
+        interruptStagedMove("Books", "new")
         val root = volume.resolve("Books")
         val old = root.resolve("old")
         val target = root.resolve("new")

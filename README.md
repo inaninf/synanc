@@ -163,6 +163,10 @@ file at the old name. If another file appears at a planned move target, sync sto
 while the laptop still requests that path keeps the conflict intact. Move the other file
 somewhere safe on the reader, then sync again.
 
+If the laptop now needs a directory where an interrupted move would have put a file,
+the reader keeps the staged copy available for the new layout. It can still move the
+book locally even if the laptop changed its name again.
+
 Keep the hidden `.synanc-*` staging folder in place. If it disappears, the reader rebuilds
 its index by checking matching files and leaves unrecognized copies alone. An upgrade from
 an older index also preserves files whose ownership was unclear after an interruption.

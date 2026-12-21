@@ -204,6 +204,24 @@ class RecoveryTest {
         }
     }
 
+    @Test fun aStagedBookSurvivesAnUnavailableEditionInANewDirectory() {
+        for (after in listOf(false, true)) {
+            trial("Reshape a staged target after forget=$after") { card ->
+                card.interrupt("forget old", after)
+                val revised = manifest(mapOf("new/title" to "revised"), setOf("ignored", "new"))
+                val interrupted = StopAtWrite(card.records, "clear move", after)
+                assertThrows(Stopped::class.java) {
+                    card.open(interrupted).synchronize(revised, false, { error("unexpected transfer") }, {}, {})
+                }
+                assertThrows(Stopped::class.java) {
+                    card.open().synchronize(revised, false, { throw Stopped() }, {}, {})
+                }
+                assertTrue(Files.isDirectory(card.root.resolve("new")))
+                card.retry(mapOf("new/title" to "copy"), emptyList())
+            }
+        }
+    }
+
     @Test fun retryNeverDeletesAnIdenticalReaderCopyAtTheOldMoveName() {
         for (write in listOf("forget old", "record new")) for (after in listOf(false, true)) {
             trial("Reuse the move source at $write (after=$after)") { card ->
