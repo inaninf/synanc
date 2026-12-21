@@ -82,8 +82,12 @@ pub async fn run(state: &Path, foreground: Option<SocketAddr>, rotate: bool) -> 
         _ = terminate.recv() => Ok(()),
         _ = hangup.recv() => Ok(()),
     };
-    if let Some(mut publisher) = publisher {
-        let _ = publisher.kill().await;
+    if let Some(mut helper) = publisher {
+        // wait() first closes the helper's stdin, asking it to stop publication.
+        helper
+            .wait()
+            .await
+            .context("waiting for discovery cleanup")?;
     }
     outcome
 }

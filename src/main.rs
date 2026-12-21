@@ -79,6 +79,12 @@ enum Command {
     Uninstall,
     #[command(hide = true)]
     RunService { state: PathBuf },
+    #[command(hide = true)]
+    RunDiscovery {
+        listen: SocketAddr,
+        pairing_port: u16,
+        hostname: Option<String>,
+    },
     /// Pair one reader with eight digits for up to two minutes
     Pairing {
         /// Revoke every reader's current token before pairing
@@ -222,6 +228,11 @@ async fn main() -> Result<()> {
                 let config = service::settings(&state)?;
                 run_server(config, state, Startup::Managed(executable)).await
             }
+            Command::RunDiscovery {
+                listen,
+                pairing_port,
+                hostname,
+            } => discovery::run(listen, pairing_port, hostname.as_deref()),
             Command::Install { library, listen } => service::install(library, listen),
             Command::Status => service::status(),
             Command::Start => service::start(),
