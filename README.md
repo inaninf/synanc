@@ -261,6 +261,16 @@ and all 18 combinations of two rename targets (empty, matching or different) and
 download succeeding or failing. Android permissions, cancellation when leaving the app and
 SQLite persistence on the reader still need an installed app.
 
+The storage tests hide a destination during a write and exercise invalid paths. On Linux
+with Bubblewrap, a system JDK and unprivileged user namespaces, enable the extra volume
+checks with the command below. They fill a private 2 MiB tmpfs midway through a replacement,
+try read-only staging and force an atomic rename across mounts. Each case checks the old
+book, deferred deletion, reader notes and retry. No device or spare partition is needed.
+
+```sh
+SYNANC_STORAGE_TESTS=1 ./android/gradlew -p android testDebugUnitTest --tests '*.StorageFailureTest'
+```
+
 ### Exercise more sync histories
 
 The default tests generate 32 Rust catalog histories and 64 Kotlin histories per reader test.

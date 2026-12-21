@@ -67,7 +67,7 @@ tasks.withType<Test>().configureEach {
     val server = providers.environmentVariable("SYNANC_TEST_SERVER")
     inputs.property("synancServer", server.orElse(""))
     if (server.isPresent) inputs.file(server.get())
-    for (name in listOf("SYNANC_TEST_SEED", "SYNANC_TEST_CASES")) {
+    for (name in listOf("SYNANC_TEST_SEED", "SYNANC_TEST_CASES", "SYNANC_STORAGE_TESTS")) {
         inputs.property(name, providers.environmentVariable(name).orElse("unset"))
     }
 }
