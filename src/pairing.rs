@@ -51,8 +51,9 @@ pub struct Session {
 // Keep the advertised address and credential valid through delivery and cleanup.
 pub fn session_lock(state: &Path) -> Result<std::fs::File> {
     let lock = open_private_file(&state.join("pairing.lock"))?;
-    lock.try_lock()
-        .context("close the other pairing session or wait for service maintenance to finish")?;
+    lock.try_lock().context(
+        "another pairing session or service command is active. Close it or wait and retry",
+    )?;
     Ok(lock)
 }
 
