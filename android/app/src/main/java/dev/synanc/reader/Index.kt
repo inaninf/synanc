@@ -7,7 +7,7 @@ import android.database.sqlite.SQLiteOpenHelper
 import java.nio.file.Files
 import java.nio.file.Path
 
-internal class Index(context: Context) : SQLiteOpenHelper(context, "index.sqlite3", null, 2) {
+internal class Index(context: Context) : SQLiteOpenHelper(context, "index.sqlite3", null, 3) {
     init {
         setWriteAheadLoggingEnabled(true)
     }
@@ -15,17 +15,26 @@ internal class Index(context: Context) : SQLiteOpenHelper(context, "index.sqlite
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE folders (root TEXT PRIMARY KEY, library TEXT NOT NULL, stage TEXT NOT NULL)")
         db.execSQL("CREATE TABLE books (root TEXT, path TEXT, sha256 TEXT NOT NULL, PRIMARY KEY (root, path))")
-        createMoves(db)
+        createPending(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        check(oldVersion == 1 && newVersion == 2) { "Unknown index version $oldVersion" }
-        createMoves(db)
+        check(oldVersion in 1..2 && newVersion == 3) { "Unknown index version $oldVersion" }
+        createPending(db)
+        if (oldVersion == 2) {
+            db.execSQL("INSERT INTO pending SELECT root, source, target, size, sha256 FROM moves")
+            db.execSQL("DROP TABLE moves")
+        }
+        // Earlier versions left an invalid digest after unlinking a file. Without a move
+        // record we cannot tell a surviving book from a reader file that reused the name.
+        db.execSQL("DELETE FROM books WHERE sha256 = '' AND NOT EXISTS " +
+            "(SELECT 1 FROM pending WHERE root = books.root AND source = books.path)")
     }
 
-    private fun createMoves(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE moves (root TEXT PRIMARY KEY, source TEXT NOT NULL, " +
-            "target TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL)")
+    private fun createPending(db: SQLiteDatabase) {
+        // A missing source means publication from staging. A missing target means retirement.
+        db.execSQL("CREATE TABLE pending (root TEXT PRIMARY KEY, source TEXT, target TEXT, " +
+            "size INTEGER, sha256 TEXT, CHECK (source IS NOT NULL OR target IS NOT NULL))")
     }
 
     // A folder whose staging directory is gone will get a fresh index on its next sync.
@@ -89,7 +98,7 @@ internal class Index(context: Context) : SQLiteOpenHelper(context, "index.sqlite
             } else {
                 val created = Files.createTempDirectory(root, ".synanc-")
                 db.delete("books", "root = ?", arrayOf(key))
-                db.delete("moves", "root = ?", arrayOf(key))
+                db.delete("pending", "root = ?", arrayOf(key))
                 db.execSQL("INSERT OR REPLACE INTO folders VALUES (?, ?, ?)",
                     arrayOf(key, library, created.fileName.toString()))
                 created
@@ -100,22 +109,36 @@ internal class Index(context: Context) : SQLiteOpenHelper(context, "index.sqlite
             db.endTransaction()
         }
         val records = object : Records {
-            override var pendingMove: PendingMove?
+            override var pending: PendingChange?
                 get() {
-                    val sql = "SELECT source, target, size, sha256 FROM moves WHERE root = ?"
+                    val sql = "SELECT source, target, size, sha256 FROM pending WHERE root = ?"
                     return db.rawQuery(sql, arrayOf(key)).use {
                         if (!it.moveToFirst()) return null
-                        PendingMove(it.getString(0), Book(it.getString(1), it.getLong(2), it.getString(3)))
+                        if (it.isNull(1)) return PendingRemoval(it.getString(0))
+                        val book = Book(it.getString(1), it.getLong(2), it.getString(3))
+                        if (it.isNull(0)) PendingAddition(book) else PendingMove(it.getString(0), book)
                     }
                 }
                 set(value) {
-                    if (value == null) {
-                        db.delete("moves", "root = ?", arrayOf(key))
-                    } else {
-                        val book = value.book
-                        db.execSQL("INSERT INTO moves VALUES (?, ?, ?, ?, ?)",
-                            arrayOf(key, value.from, book.path, book.size, book.sha256))
+                    val row = ContentValues().apply { put("root", key) }
+                    fun target(book: Book) {
+                        row.put("target", book.path)
+                        row.put("size", book.size)
+                        row.put("sha256", book.sha256)
                     }
+                    when (value) {
+                        null -> {
+                            db.delete("pending", "root = ?", arrayOf(key))
+                            return
+                        }
+                        is PendingRemoval -> row.put("source", value.path)
+                        is PendingAddition -> target(value.book)
+                        is PendingMove -> {
+                            row.put("source", value.from)
+                            target(value.book)
+                        }
+                    }
+                    db.insertOrThrow("pending", null, row)
                 }
 
             override fun entries(): Map<String, String> {

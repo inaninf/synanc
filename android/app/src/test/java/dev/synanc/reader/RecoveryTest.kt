@@ -29,9 +29,18 @@ private class StopAtWrite(
         index.restoreInvalidated(book)
     }
 
-    override var pendingMove: PendingMove?
-        get() = index.pendingMove
-        set(value) = write(if (value == null) "clear move" else "start move") { index.pendingMove = value }
+    override var pending: PendingChange?
+        get() = index.pending
+        set(value) {
+            val operation = when (value ?: index.pending) {
+                is PendingMove -> "move"
+                is PendingAddition -> "addition"
+                is PendingRemoval -> "removal"
+                null -> error("No change to clear")
+            }
+            val action = if (value == null) "clear" else "start"
+            write("$action $operation") { index.pending = value }
+        }
 }
 
 private val original = mapOf("old" to "copy", "edit" to "one", "gone" to "gone", "ignored" to "keep")
@@ -67,16 +76,17 @@ private class Card(val root: Path) {
         val beforeRemoval = update + extras + ("gone" to "gone")
         val complete = update + extras
         val possible = when (write) {
-            "record added", "invalidate edit" -> listOf(beforeEdit)
+            "start addition" -> listOf(original + extras)
+            "record added", "clear addition", "invalidate edit" -> listOf(beforeEdit)
             "record edit", "start move", "invalidate old", "restore old" -> listOf(beforeMove)
             "clear move" -> if (recovering) listOf(beforeMove, beforeRemoval) else listOf(beforeRemoval)
-            "record new", "forget old", "invalidate gone" -> listOf(beforeRemoval)
+            "record new", "forget old", "start removal" -> listOf(beforeRemoval)
             // The index can return ignored and removed names in either order.
             "forget ignored" -> listOf(beforeRemoval, complete)
-            "forget gone" -> listOf(complete)
+            "forget gone", "clear removal" -> listOf(complete)
             else -> error("Missing expectation for $write")
         }
-        val files = readerFiles(root)
+        val files = readerFiles(root).filterKeys { !root.resolve(it).startsWith(stage) }
         assertTrue("Expected one of $possible, found $files", files in possible)
     }
 
@@ -90,7 +100,7 @@ private class Card(val root: Path) {
         assertEquals(downloads.sorted(), requested.sorted())
         assertEquals(latest + extras, readerFiles(root))
         assertEquals(batch.files.associate { it.path to it.sha256 }, records.entries())
-        assertNull(records.pendingMove)
+        assertNull(records.pending)
         val again = open().synchronize(batch, false, { error("Unexpected download: $it") }, {}, {})
         assertEquals(Counts(), again)
         assertEquals(latest + extras, readerFiles(root))
@@ -108,12 +118,13 @@ private fun trial(description: String, run: (Card) -> Unit) {
 class RecoveryTest {
     @Test fun retryAcrossEveryIndexWrite() {
         val writes = listOf(
-            "record added", "invalidate edit", "record edit",
+            "start addition", "record added", "clear addition", "invalidate edit", "record edit",
             "start move", "invalidate old", "record new", "forget old", "clear move",
-            "invalidate gone", "forget gone", "forget ignored",
+            "start removal", "forget gone", "clear removal", "forget ignored",
         )
         val retries = listOf(
             update,
+            update - "added",
             mapOf("added" to "added", "third" to "copy", "edit" to "one"),
             mapOf("added" to "added", "edit" to "three", "gone" to "gone"),
         )
@@ -138,6 +149,43 @@ class RecoveryTest {
                     card.interrupt(write, after, recovering = true)
                     card.retry(update, emptyList())
                 }
+            }
+        }
+    }
+
+    @Test fun reuseNamesBetweenInterruptionsAndRetryWithANewManifest() {
+        for (after in listOf(false, true)) {
+            for (replacement in listOf("gone", "reader only")) {
+                trial("Reuse a removed name after forget=$after") { card ->
+                    card.interrupt("forget gone", after)
+                    card.root.resolve("gone").toFile().writeText(replacement)
+                    val stopping = StopAtWrite(card.records, "clear removal", after)
+                    assertThrows(Stopped::class.java) {
+                        card.open(stopping).synchronize(manifest(emptyMap()), false,
+                            { error("unexpected transfer") }, {}, {})
+                    }
+                    assertEquals(update + extras + ("gone" to replacement), readerFiles(card.root))
+                    repeat(2) {
+                        card.open().synchronize(manifest(emptyMap(), setOf("ignored")), false,
+                            { error("unexpected transfer") }, {}, {})
+                        assertEquals(extras + ("gone" to replacement), readerFiles(card.root))
+                    }
+                }
+            }
+            trial("Reader file before publication, after intent=$after") { card ->
+                card.interrupt("start addition", after)
+                card.root.resolve("added").toFile().writeText("added")
+                card.open().synchronize(manifest(emptyMap(), setOf("ignored")), false,
+                    { error("unexpected transfer") }, {}, {})
+                assertEquals(extras + ("added" to "added"), readerFiles(card.root))
+            }
+            trial("Interrupt publication recovery after record=$after") { card ->
+                card.interrupt("record added", after = false)
+                card.interrupt("record added", after)
+                card.root.resolve("added").toFile().writeText("reader only")
+                card.open().synchronize(manifest(emptyMap(), setOf("ignored")), false,
+                    { error("unexpected transfer") }, {}, {})
+                assertEquals(extras + ("added" to "reader only"), readerFiles(card.root))
             }
         }
     }

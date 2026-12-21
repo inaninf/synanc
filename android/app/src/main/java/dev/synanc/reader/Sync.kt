@@ -17,13 +17,18 @@ import java.util.Locale
 
 internal data class Book(val path: String, val size: Long, val sha256: String)
 internal data class Manifest(val library: String, val files: List<Book>, val ignored: Set<String>)
-internal data class PendingMove(val from: String, val book: Book)
+
+internal sealed interface PendingChange
+internal data class PendingMove(val from: String, val book: Book) : PendingChange
+internal data class PendingAddition(val book: Book) : PendingChange
+internal data class PendingRemoval(val path: String) : PendingChange
 
 internal interface Records {
-    var pendingMove: PendingMove?
+    // One outstanding filesystem change per destination. Clear it before starting another.
+    var pending: PendingChange?
     // An empty digest keeps the path managed but forces verification before reuse.
     fun entries(): Map<String, String>
-    fun invalidate(path: String)
+    fun invalidate(path: String) // Only an existing row can be invalidated or restored.
     fun restoreInvalidated(book: Book)
     fun record(book: Book)
     fun forget(path: String)
@@ -154,26 +159,52 @@ private fun verifyContents(
 
 internal data class Progress(val position: Int, val path: String, val totalMoves: Int = 0)
 
-internal class Destination(val root: Path, val stage: Path, val records: Records)
+internal class Destination(val root: Path, val stage: Path, val records: Records) {
+    val partial: Path = stage.resolve("partial")
+    val retired: Path = stage.resolve("retired")
+}
 
-private fun Destination.recoverMove(verified: (Path, Book) -> Boolean): Book? {
-    val move = records.pendingMove ?: return null
-    val source = resolveBook(move.from)
-    var recovered: Book? = null
-    if (verified(source, move.book)) {
-        // After forget(), even an identical copy at the old name belongs to the reader.
-        records.restoreInvalidated(move.book.copy(path = move.from))
-    } else {
-        // A reader app may have reused the old name after the move.
-        val target = resolveBook(move.book.path)
-        if (verified(target, move.book)) {
-            records.record(move.book)
-            recovered = move.book
+private fun Destination.recover(verified: (Path, Book) -> Boolean): Book? {
+    fun published(book: Book): Book? {
+        if (!verified(resolveBook(book.path), book)) {
+            // An earlier recovery may already have recorded the target before being interrupted.
+            records.forget(book.path)
+            return null
         }
-        records.forget(move.from)
+        records.record(book)
+        return book
     }
-    records.pendingMove = null
+    val recovered = when (val change = records.pending) {
+        null -> return null
+        is PendingRemoval -> {
+            // Only a successful rename could have put this file in staging. Never retry
+            // deletion against the original name, which might already have been reused.
+            if (attributes(retired) != null) finishRemoval(change.path)
+            null
+        }
+        is PendingAddition -> {
+            // Until the atomic rename consumes the partial file, the target isn't ours.
+            if (attributes(partial) == null) published(change.book) else null
+        }
+        is PendingMove -> {
+            if (verified(resolveBook(change.from), change.book)) {
+                // After forget(), even an identical copy at the old name belongs to the reader.
+                records.restoreInvalidated(change.book.copy(path = change.from))
+                null
+            } else {
+                val target = published(change.book)
+                records.forget(change.from)
+                target
+            }
+        }
+    }
+    records.pending = null
     return recovered
+}
+
+private fun Destination.finishRemoval(path: String) {
+    records.forget(path)
+    Files.delete(retired)
 }
 
 private fun Destination.deleteRetiredCopy(path: String, newSpelling: String?): Boolean {
@@ -183,8 +214,11 @@ private fun Destination.deleteRetiredCopy(path: String, newSpelling: String?): B
     // A case-only rename may still refer to the same file on this volume.
     if (newSpelling != null && Files.isSameFile(target, resolveBook(newSpelling))) return false
 
-    records.invalidate(path)
-    Files.delete(target)
+    check(attributes(retired) == null) { "Unexpected file in staging: $retired" }
+    records.pending = PendingRemoval(path)
+    Files.move(target, retired, ATOMIC_MOVE)
+    finishRemoval(path)
+    records.pending = null
     return true
 }
 
@@ -210,7 +244,7 @@ internal fun Destination.synchronize(
     }
 
     checkRunning()
-    val recovered = recoverMove { path, book -> verified(path, book) }
+    val recovered = recover { path, book -> verified(path, book) }
     if (recovered != null && recovered in manifest.files) counts.adopted++
     val unmatched = records.entries().toMutableMap()
     val moveSources = HashMap<String, ArrayDeque<String>>()
@@ -231,7 +265,6 @@ internal fun Destination.synchronize(
     }
 
     val moves = mutableListOf<PendingMove>()
-    val partial = stage.resolve("partial")
     Files.deleteIfExists(partial)
     for ((index, book) in manifest.files.withIndex()) {
         checkRunning()
@@ -266,14 +299,17 @@ internal fun Destination.synchronize(
             }
             check(downloadMatches) { "Downloaded content did not match ${book.path}. Run sync again." }
             checkRunning()
-            // A crash after the rename must not leave the old digest trusted.
-            if (indexedDigest != null && !indexMatches) records.invalidate(book.path)
-            Files.move(partial, target, ATOMIC_MOVE, REPLACE_EXISTING)
-            records.record(book)
-            counts.downloaded++
-        } finally {
+        } catch (e: Exception) {
             Files.deleteIfExists(partial)
+            throw e
         }
+        // From here on, a surviving partial file is evidence that publication never happened.
+        if (indexedDigest == null) records.pending = PendingAddition(book)
+        else if (!indexMatches) records.invalidate(book.path)
+        Files.move(partial, target, ATOMIC_MOVE, REPLACE_EXISTING)
+        records.record(book)
+        if (indexedDigest == null) records.pending = null
+        counts.downloaded++
     }
     // Keep every old path in place until all downloads have succeeded.
     for ((index, move) in moves.withIndex()) {
@@ -285,23 +321,23 @@ internal fun Destination.synchronize(
         // Other downloads may have taken minutes. An edit can preserve size and timestamp.
         check(verified(source, move.book)) { "Reader file changed at $source. Run sync again." }
         checkRunning()
-        records.pendingMove = move
+        records.pending = move
         records.invalidate(move.from)
         Files.move(source, target)
         records.record(move.book)
         records.forget(move.from)
-        records.pendingMove = null
+        records.pending = null
         unmatched.remove(move.from)
         counts.moved++
     }
     for (path in unmatched.keys) {
         checkRunning()
         val name = key(path)
-        if (name !in paths.ignored) {
-            val deleted = deleteRetiredCopy(path, newSpelling = paths.files[name])
-            if (deleted) counts.removed++
+        if (name !in paths.ignored && deleteRetiredCopy(path, newSpelling = paths.files[name])) {
+            counts.removed++
+        } else {
+            records.forget(path)
         }
-        records.forget(path)
     }
     return counts
 }

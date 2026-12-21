@@ -14,10 +14,14 @@ import java.nio.file.Path
 import java.security.MessageDigest
 
 internal class MemoryRecords : Records {
-    override var pendingMove: PendingMove? = null
+    override var pending: PendingChange? = null
+        set(value) {
+            check(value == null || field == null)
+            field = value
+        }
     private val files = HashMap<String, String>()
     override fun entries(): Map<String, String> = files.toMap()
-    override fun invalidate(path: String) { files[path] = "" }
+    override fun invalidate(path: String) { files.replace(path, "") }
     override fun restoreInvalidated(book: Book) { files.replace(book.path, "", book.sha256) }
     override fun record(book: Book) { files[book.path] = book.sha256 }
     override fun forget(path: String) { files.remove(path) }
@@ -353,14 +357,14 @@ class SyncTest {
         val moved = old.copy(path = "new.epub")
         records.record(old)
         records.invalidate(old.path)
-        records.pendingMove = PendingMove(old.path, moved)
+        records.pending = PendingMove(old.path, moved)
         root.resolve(old.path).toFile().writeText("one")
         root.resolve(moved.path).toFile().writeText("one")
         val empty = Manifest("lib", emptyList(), emptySet())
         destination.synchronize(empty, false, { error("unexpected download") }, {}, {})
         assertEquals("one", root.resolve(moved.path).toFile().readText())
         assertFalse(Files.exists(root.resolve(old.path)))
-        assertNull(records.pendingMove)
+        assertNull(records.pending)
         assertTrue(records.entries().isEmpty())
     }
 
@@ -370,8 +374,8 @@ class SyncTest {
         root.resolve(old.path).toFile().writeText("one")
         records.record(old)
         val interrupted = object : Records by records {
-            override var pendingMove: PendingMove?
-                get() = records.pendingMove
+            override var pending: PendingChange?
+                get() = records.pending
                 set(value) = throw IOException("index unavailable")
         }
         val manifest = Manifest("lib", listOf(moved), emptySet())
@@ -391,7 +395,7 @@ class SyncTest {
         root.resolve(old.path).toFile().writeText("one")
         records.record(old)
         records.invalidate(old.path)
-        records.pendingMove = PendingMove(old.path, moved)
+        records.pending = PendingMove(old.path, moved)
 
         val manifest = Manifest("lib", listOf(moved), emptySet())
         val result = destination.synchronize(manifest, false, { error("unexpected download") }, {}, {})
@@ -399,7 +403,7 @@ class SyncTest {
         assertFalse(Files.exists(root.resolve(old.path)))
         assertEquals("one", root.resolve(moved.path).toFile().readText())
         assertEquals(mapOf(moved.path to moved.sha256), records.entries())
-        assertNull(records.pendingMove)
+        assertNull(records.pending)
     }
 
     @Test fun aReplacedMoveTargetIsNotClaimedOnRecovery() {
@@ -408,7 +412,7 @@ class SyncTest {
         val empty = Manifest("lib", emptyList(), emptySet())
         destination.synchronize(empty, false, { error("unexpected download") }, {}, {})
         assertEquals("two", root.resolve(moved.path).toFile().readText())
-        assertNull(records.pendingMove)
+        assertNull(records.pending)
         assertTrue(records.entries().isEmpty())
     }
 
@@ -420,7 +424,7 @@ class SyncTest {
         destination.synchronize(empty, false, { error("unexpected download") }, {}, {})
         assertEquals("two", reused.readText())
         assertFalse(Files.exists(root.resolve(moved.path)))
-        assertNull(records.pendingMove)
+        assertNull(records.pending)
         assertTrue(records.entries().isEmpty())
     }
 
@@ -431,7 +435,7 @@ class SyncTest {
         root.resolve(moved.path).toFile().writeText("one")
         records.record(moved)
         // The old name was forgotten just before the app stopped.
-        records.pendingMove = PendingMove("old.epub", moved)
+        records.pending = PendingMove("old.epub", moved)
 
         destination.synchronize(Manifest("lib", emptyList(), emptySet()), false,
             { error("unexpected download") }, {}, {})
