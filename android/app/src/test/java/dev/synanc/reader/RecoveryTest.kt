@@ -70,8 +70,7 @@ private class Card(val root: Path) {
                 update.getValue(it.path).byteInputStream()
             }, {}, {})
         }
-        // Adding and replacing publish the file before recording its digest. A move
-        // publishes the new name before either index entry is updated.
+        // A move keeps the only copy in staging while forgetting its old name.
         val beforeEdit = original + extras + ("added" to "added")
         val beforeMove = beforeEdit + ("edit" to "two")
         val beforeRemoval = update + extras + ("gone" to "gone")
@@ -81,7 +80,11 @@ private class Card(val root: Path) {
             "record added", "clear addition", "invalidate edit" -> listOf(beforeEdit)
             "record edit", "start move", "invalidate old", "restore old" -> listOf(beforeMove)
             "clear move" -> if (recovering) listOf(beforeMove, beforeRemoval) else listOf(beforeRemoval)
-            "record new", "forget old", "start removal" -> listOf(beforeRemoval)
+            "forget old" -> if (Files.exists(destination.moving)) {
+                assertEquals("copy", destination.moving.toFile().readText())
+                listOf(beforeMove - "old")
+            } else listOf(beforeRemoval)
+            "record new", "start removal" -> listOf(beforeRemoval)
             // The index can return ignored and removed names in either order.
             "forget ignored" -> listOf(beforeRemoval, complete)
             "forget gone", "clear removal" -> listOf(complete)
@@ -189,14 +192,29 @@ class RecoveryTest {
     }
 
     @Test fun interruptRecoveryItself() {
-        for (moved in listOf(false, true)) {
-            val recovery = if (moved) listOf("record new", "forget old") else listOf("restore old")
+        for (stop in listOf("invalidate old", "forget old", "record new")) {
+            val recovery = if (stop == "invalidate old") listOf("restore old") else listOf("forget old", "record new")
             for (write in recovery + "clear move") for (after in listOf(false, true)) {
-                trial("Moved=$moved, interrupt recovery at $write (after=$after)") { card ->
-                    if (moved) card.interrupt("record new", after = false)
-                    else card.interrupt("invalidate old", after = true)
+                trial("Stopped at $stop, interrupt recovery at $write (after=$after)") { card ->
+                    card.interrupt(stop, after = stop == "invalidate old")
                     card.interrupt(write, after, recovering = true)
                     card.retry(update, emptyList())
+                }
+            }
+        }
+    }
+
+    @Test fun retryNeverDeletesAnIdenticalReaderCopyAtTheOldMoveName() {
+        for (write in listOf("forget old", "record new")) for (after in listOf(false, true)) {
+            trial("Reuse the move source at $write (after=$after)") { card ->
+                card.interrupt(write, after)
+                card.root.resolve("old").toFile().writeText("copy")
+                val empty = manifest(emptyMap(), setOf("ignored"))
+                repeat(2) {
+                    card.open().synchronize(empty, false, { error("unexpected transfer") }, {}, {})
+                    assertEquals(extras + ("old" to "copy"), readerFiles(card.root))
+                    assertTrue(card.records.entries().isEmpty())
+                    assertNull(card.records.pending)
                 }
             }
         }

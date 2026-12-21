@@ -444,6 +444,21 @@ class SyncTest {
         assertTrue(records.entries().isEmpty())
     }
 
+    @Test fun legacyMoveWithBothIndexEntriesCannotReclaimEitherReplacement() {
+        val item = book("new.epub", "one".toByteArray())
+        records.record(item.copy(path = "old.epub"))
+        records.invalidate("old.epub")
+        records.record(item)
+        records.pending = PendingMove("old.epub", item, direct = true)
+        val replacements = mapOf("old.epub" to "one", "new.epub" to "two")
+        for ((path, data) in replacements) root.resolve(path).toFile().writeText(data)
+
+        destination.synchronize(Manifest("lib", emptyList(), emptySet()), false,
+            { error("unexpected download") }, {}, {})
+        assertEquals(replacements, readerFiles(root))
+        assertTrue(records.entries().isEmpty())
+    }
+
     @Test fun cancellationBetweenMovesResumesWithoutLosingDuplicateBooks() {
         val original = listOf("a.epub", "b.epub", "obsolete.epub")
         for (path in original) {

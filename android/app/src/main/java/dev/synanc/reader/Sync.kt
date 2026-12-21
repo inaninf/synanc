@@ -19,7 +19,7 @@ internal data class Book(val path: String, val size: Long, val sha256: String)
 internal data class Manifest(val library: String, val files: List<Book>, val ignored: Set<String>)
 
 internal sealed interface PendingChange
-internal data class PendingMove(val from: String, val book: Book) : PendingChange
+internal data class PendingMove(val from: String, val book: Book, val direct: Boolean = false) : PendingChange
 internal data class PendingAddition(val book: Book) : PendingChange
 internal data class PendingRemoval(val path: String) : PendingChange
 
@@ -174,7 +174,17 @@ internal data class Progress(val position: Int, val path: String, val totalMoves
 
 internal class Destination(val root: Path, val stage: Path, val records: Records) {
     val partial: Path = stage.resolve("partial")
+    val moving: Path = stage.resolve("moving")
     val retired: Path = stage.resolve("retired")
+}
+
+// Forget the old name while our copy is still in staging. A crash can then
+// never leave a published move indistinguishable from a move that hasn't begun.
+private fun Destination.publishMove(move: PendingMove, target: Path) {
+    check(attributes(target) == null) { "Move the conflicting file at $target aside and run sync again." }
+    records.forget(move.from)
+    Files.move(moving, target)
+    records.record(move.book)
 }
 
 private fun Destination.recover(verified: (Path, Book) -> Boolean): Book? {
@@ -199,20 +209,40 @@ private fun Destination.recover(verified: (Path, Book) -> Boolean): Book? {
             // Until the atomic rename consumes the partial file, the target isn't ours.
             if (attributes(partial) == null) published(change.book) else null
         }
-        is PendingMove -> {
-            if (verified(resolveBook(change.from), change.book)) {
-                // After forget(), even an identical copy at the old name belongs to the reader.
-                records.restoreInvalidated(change.book.copy(path = change.from))
-                null
-            } else {
-                val target = published(change.book)
-                records.forget(change.from)
-                target
-            }
-        }
+        is PendingMove -> recoverMove(change, verified, ::published)
     }
     records.pending = null
     return recovered
+}
+
+private fun Destination.recoverMove(
+    move: PendingMove,
+    verified: (Path, Book) -> Boolean,
+    published: (Book) -> Book?,
+): Book? {
+    if (!move.direct && attributes(moving) != null) {
+        check(verified(moving, move.book)) { "Staged book changed at $moving" }
+        publishMove(move, resolveBook(move.book.path, createParents = true))
+        return move.book
+    }
+    val entries = records.entries()
+    if (move.book.path !in entries) {
+        // Before staging was introduced, either name could be a reader copy if
+        // both exist and the index has no record of publication. Keep both.
+        if (move.direct && attributes(resolveBook(move.from)) != null &&
+            attributes(resolveBook(move.book.path)) != null) {
+            records.forget(move.from)
+            return null
+        }
+        if (move.from in entries && verified(resolveBook(move.from), move.book)) {
+            records.restoreInvalidated(move.book.copy(path = move.from))
+            return null
+        }
+        if (!move.direct && move.from in entries) return null
+    }
+    // Older versions could record the target before forgetting the source.
+    records.forget(move.from)
+    return published(move.book)
 }
 
 private fun Destination.finishRemoval(path: String) {
@@ -355,11 +385,11 @@ internal fun Destination.synchronize(
         // Other downloads may have taken minutes. An edit can preserve size and timestamp.
         check(verified(source, move.book)) { "Reader file changed at $source. Run sync again." }
         checkRunning()
+        check(attributes(moving) == null) { "Unexpected file in staging: $moving" }
         records.pending = move
         records.invalidate(move.from)
-        Files.move(source, target)
-        records.record(move.book)
-        records.forget(move.from)
+        Files.move(source, moving, ATOMIC_MOVE)
+        publishMove(move, target)
         records.pending = null
         unmatched.remove(move.from)
         counts.moved++

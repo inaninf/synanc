@@ -94,11 +94,42 @@ class IndexTest {
         assertEquals(mapOf("Books/new" to "story"), readerFiles(volume))
     }
 
+    @Test fun stagedMoveSurvivesReopeningWithBothNamesReused() {
+        sync("Books", mapOf("old" to "story"))
+        assertThrows(IOException::class.java) {
+            sync("Books", mapOf("new" to "story")) { index ->
+                object : Records by index {
+                    override fun forget(path: String) = throw IOException("index unavailable")
+                }
+            }
+        }
+        val root = volume.resolve("Books")
+        val old = root.resolve("old")
+        val target = root.resolve("new")
+        assertFalse(Files.exists(old))
+        assertFalse(Files.exists(target))
+        old.toFile().writeText("story")
+        target.toFile().writeText("reader note")
+        assertThrows(IllegalStateException::class.java) { sync("Books", emptyMap()) }
+        assertEquals("story", old.toFile().readText())
+        assertEquals("reader note", target.toFile().readText())
+        Files.move(target, root.resolve("saved"))
+        assertEquals(Counts(moved = 1), sync("Books", mapOf("shelf/story" to "story")))
+        assertEquals(Counts(), sync("Books", mapOf("shelf/story" to "story")))
+        assertEquals(mapOf("old" to "story", "saved" to "reader note", "shelf/story" to "story"),
+            readerFiles(root))
+    }
+
     @Test fun upgradeFromTheOriginalIndexRetainsTrustedBooks() = upgrade(1)
 
     @Test fun upgradeResumesAnInterruptedMoveAndProtectsReusedNames() = upgrade(2)
 
-    private fun upgrade(version: Int) {
+    @Test fun upgradePreservesBothCopiesWhenTheOldJournalCannotIdentifyTheOwner() =
+        upgrade(2, bothNames = true)
+
+    @Test fun upgradeRecognizesDirectRenamesInTheCombinedJournal() = upgrade(3, bothNames = true)
+
+    private fun upgrade(version: Int, bothNames: Boolean = false) {
         val context = RuntimeEnvironment.getApplication()
         val root = Files.createDirectory(volume.resolve("Books"))
         val stage = Files.createTempDirectory(root, ".synanc-")
@@ -111,21 +142,31 @@ class IndexTest {
             val key = root.toString()
             db.execSQL("INSERT INTO folders VALUES (?, 'original', ?)", arrayOf(key, stage.fileName.toString()))
             db.execSQL("INSERT INTO books VALUES (?, 'keep', ?)", arrayOf(key, target.sha256))
-            db.execSQL("INSERT INTO books VALUES (?, 'gone', '')", arrayOf(key))
-            if (version == 2) {
+            if (version < 3) db.execSQL("INSERT INTO books VALUES (?, 'gone', '')", arrayOf(key))
+            if (version >= 2) {
                 root.resolve("old").toFile().writeText("story")
-                db.execSQL("CREATE TABLE moves (root TEXT PRIMARY KEY, source TEXT NOT NULL, " +
-                    "target TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL)")
+                if (bothNames) root.resolve("new").toFile().writeText("story")
                 db.execSQL("INSERT INTO books VALUES (?, 'old', '')", arrayOf(key))
-                db.execSQL("INSERT INTO moves VALUES (?, 'old', 'new', 5, ?)", arrayOf(key, target.sha256))
+                val values = arrayOf(key, target.sha256)
+                if (version == 2) {
+                    db.execSQL("CREATE TABLE moves (root TEXT PRIMARY KEY, source TEXT NOT NULL, " +
+                        "target TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL)")
+                    db.execSQL("INSERT INTO moves VALUES (?, 'old', 'new', 5, ?)", values)
+                } else {
+                    db.execSQL("CREATE TABLE pending (root TEXT PRIMARY KEY, source TEXT, target TEXT, " +
+                        "size INTEGER, sha256 TEXT, CHECK (source IS NOT NULL OR target IS NOT NULL))")
+                    db.execSQL("INSERT INTO pending VALUES (?, 'old', 'new', 5, ?)", values)
+                }
             }
             db.version = version
         }
         val books = mutableMapOf("keep" to "story")
-        if (version == 2) books["new"] = "story"
-        assertEquals(Counts(moved = version - 1), sync("Books", books))
+        val finishMove = version >= 2 && !bothNames
+        if (finishMove) books["new"] = "story"
+        assertEquals(if (finishMove) Counts(moved = 1) else Counts(), sync("Books", books))
         assertEquals(Counts(), sync("Books", books))
-        assertEquals(books + ("gone" to "reader only"), readerFiles(root))
+        val copies = if (bothNames) mapOf("old" to "story", "new" to "story") else emptyMap()
+        assertEquals(books + copies + ("gone" to "reader only"), readerFiles(root))
     }
 
     @Test fun bothIndexesRequireExistingRowsAndOnePendingChange() {

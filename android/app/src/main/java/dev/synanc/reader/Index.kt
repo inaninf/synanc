@@ -7,7 +7,7 @@ import android.database.sqlite.SQLiteOpenHelper
 import java.nio.file.Files
 import java.nio.file.Path
 
-internal class Index(context: Context) : SQLiteOpenHelper(context, "index.sqlite3", null, 3) {
+internal class Index(context: Context) : SQLiteOpenHelper(context, "index.sqlite3", null, 4) {
     init {
         setWriteAheadLoggingEnabled(true)
     }
@@ -19,10 +19,15 @@ internal class Index(context: Context) : SQLiteOpenHelper(context, "index.sqlite
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        check(oldVersion in 1..2 && newVersion == 3) { "Unknown index version $oldVersion" }
+        check(oldVersion in 1..3 && newVersion == 4) { "Unknown index version $oldVersion" }
+        if (oldVersion == 3) {
+            db.execSQL("ALTER TABLE pending ADD COLUMN direct_move INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("UPDATE pending SET direct_move = 1 WHERE source IS NOT NULL AND target IS NOT NULL")
+            return
+        }
         createPending(db)
         if (oldVersion == 2) {
-            db.execSQL("INSERT INTO pending SELECT root, source, target, size, sha256 FROM moves")
+            db.execSQL("INSERT INTO pending SELECT root, source, target, size, sha256, 1 FROM moves")
             db.execSQL("DROP TABLE moves")
         }
         // Earlier versions left an invalid digest after unlinking a file. Without a move
@@ -34,7 +39,8 @@ internal class Index(context: Context) : SQLiteOpenHelper(context, "index.sqlite
     private fun createPending(db: SQLiteDatabase) {
         // A missing source means publication from staging. A missing target means retirement.
         db.execSQL("CREATE TABLE pending (root TEXT PRIMARY KEY, source TEXT, target TEXT, " +
-            "size INTEGER, sha256 TEXT, CHECK (source IS NOT NULL OR target IS NOT NULL))")
+            "size INTEGER, sha256 TEXT, direct_move INTEGER NOT NULL DEFAULT 0, " +
+            "CHECK (source IS NOT NULL OR target IS NOT NULL))")
     }
 
     // A folder whose staging directory is gone will get a fresh index on its next sync.
@@ -111,12 +117,13 @@ internal class Index(context: Context) : SQLiteOpenHelper(context, "index.sqlite
         val records = object : Records {
             override var pending: PendingChange?
                 get() {
-                    val sql = "SELECT source, target, size, sha256 FROM pending WHERE root = ?"
+                    val sql = "SELECT source, target, size, sha256, direct_move FROM pending WHERE root = ?"
                     return db.rawQuery(sql, arrayOf(key)).use {
                         if (!it.moveToFirst()) return null
                         if (it.isNull(1)) return PendingRemoval(it.getString(0))
                         val book = Book(it.getString(1), it.getLong(2), it.getString(3))
-                        if (it.isNull(0)) PendingAddition(book) else PendingMove(it.getString(0), book)
+                        if (it.isNull(0)) return PendingAddition(book)
+                        PendingMove(it.getString(0), book, direct = it.getInt(4) != 0)
                     }
                 }
                 set(value) {
@@ -135,6 +142,7 @@ internal class Index(context: Context) : SQLiteOpenHelper(context, "index.sqlite
                         is PendingAddition -> target(value.book)
                         is PendingMove -> {
                             row.put("source", value.from)
+                            row.put("direct_move", value.direct)
                             target(value.book)
                         }
                     }

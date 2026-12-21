@@ -152,8 +152,9 @@ identical copies and replaces differing ones with the laptop version. A download
 staging directory on the selected volume. The app verifies the length and digest before renaming
 the file into place. A retry downloads an interrupted file from its beginning.
 
-The reader records one pending file operation per destination. It moves a retired book into
-staging before forgetting its path, so a retry leaves any new file at that name alone.
+The reader records one pending file operation per destination. It moves a book being renamed
+or removed into staging before forgetting its old path, so a retry leaves any new file at that
+name alone. If another file appears at the new name during a move, set it aside and retry.
 Keep the hidden `.synanc-*` staging folder in place. If it disappears, the reader rebuilds
 its index by checking matching files and leaves unrecognized copies alone. An upgrade from
 an older index also preserves files whose ownership was unclear after an interruption.
