@@ -123,6 +123,8 @@ to manage `Books/Shelf` separately because both indexes could claim the same fil
 
 The temporary pairing listener closes after one successful exchange, three attempts, two minutes
 or cancellation. HTTPS keeps running. If you run out of time, start pairing again and browse again.
+Close pairing before stopping, updating or uninstalling the service or revoking credentials.
+This also applies to sessions opened in another dashboard or terminal.
 If a firewall blocks the temporary port, select Use a long code. Enter the normal HTTPS address
 and port (for example `Study-Mac.local:8787`) and the output of `synanc pairing --print-only`.
 Keep that 64-character credential secret. It grants read access to the entire collection.

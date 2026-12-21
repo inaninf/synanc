@@ -48,19 +48,29 @@ pub struct Session {
     credential: String,
 }
 
+// Keep the advertised address and credential valid through delivery and cleanup.
+pub fn session_lock(state: &Path) -> Result<std::fs::File> {
+    let lock = open_private_file(&state.join("pairing.lock"))?;
+    lock.try_lock()
+        .context("close the other pairing session or wait for service maintenance to finish")?;
+    Ok(lock)
+}
+
 impl Session {
     pub async fn open(
         state: &Path,
         foreground: Option<SocketAddr>,
         pairing: Pairing,
     ) -> Result<Self> {
+        if foreground.is_none() {
+            service::private_directory(state)?;
+        }
+        let lock = session_lock(state)?;
         let https = match foreground {
             Some(address) => address,
             None => installed_listener(state)?,
         };
         ensure!(https.port() != 0, "supply the actual HTTPS port");
-        let lock = open_private_file(&state.join("pairing.lock"))?;
-        lock.try_lock().context("another pairing session is open")?;
         let listener = TcpListener::bind((https.ip(), 0))
             .await
             .context("opening pairing listener")?;

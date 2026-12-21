@@ -165,6 +165,21 @@ fn preview_and_pair_against_an_installed_service() -> Result<()> {
     ui.action("pair", 409)?;
     ui.action("revoke", 409)?;
     ui.action("stop", 409)?;
+    let other = Dashboard::open(&fixture)?;
+    other.action("stop", 409)?;
+    other.action("revoke", 409)?;
+    for args in [
+        &["stop"][..],
+        &["install"],
+        &["uninstall"],
+        &["pairing", "--rotate", "--print-only"],
+    ] {
+        let output = fixture.command(args)?;
+        ensure!(
+            !output.status.success() && output.stdout.is_empty(),
+            "{args:?} during pairing"
+        );
+    }
     assert!(!fixture.command(&["pairing", "--rotate"])?.status.success());
     ui.action("cancel", 200)?;
     TcpListener::bind(("127.0.0.1", port))?;
@@ -196,6 +211,7 @@ fn preview_and_pair_against_an_installed_service() -> Result<()> {
     }
     assert_eq!(ui.action("revoke", 200)?, Value::Null);
     assert!(original != fixture.success(&["pairing", "--print-only"])?);
+    other.action("stop", 200)?;
     Ok(())
 }
 

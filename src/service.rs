@@ -1,7 +1,7 @@
 mod manager;
 
 use crate::identity::{Identity, Pairing};
-use crate::{default_state_dir, index_library, open_private_file};
+use crate::{default_state_dir, index_library, open_private_file, pairing};
 use anyhow::{Context, Result, ensure};
 use manager::Manager;
 use serde::{Deserialize, Serialize};
@@ -24,7 +24,7 @@ pub struct Settings {
     pub listen: SocketAddr,
 }
 
-fn private_directory(state: &Path) -> Result<()> {
+pub fn private_directory(state: &Path) -> Result<()> {
     let metadata = fs::symlink_metadata(state)?;
     ensure!(
         metadata.is_dir()
@@ -134,6 +134,7 @@ pub fn install(library: Option<PathBuf>, listen: Option<SocketAddr>) -> Result<(
         .mode(0o700)
         .create(&state)?;
     let _lock = management_lock(&state)?;
+    let _session = pairing::session_lock(&state)?;
     let existing = state.join(CONFIG).try_exists()?;
     let previous = if existing {
         Some(settings(&state)?)
@@ -221,14 +222,13 @@ pub fn inspect(state: &Path) -> Result<Option<(Settings, Readiness)>> {
     Ok(Some((config, live)))
 }
 
-fn installed() -> Result<(Manager, File)> {
-    let state = default_state_dir()?;
+fn installed(state: &Path) -> Result<(Manager, File)> {
     ensure!(
         state.join(CONFIG).try_exists()?,
         "run 'synanc install <library>' first"
     );
-    let lock = management_lock(&state)?;
-    let manager = Manager::new(&state)?;
+    let lock = management_lock(state)?;
+    let manager = Manager::new(state)?;
     ensure!(
         manager.path.try_exists()?,
         "missing login job, rerun synanc install"
@@ -238,18 +238,21 @@ fn installed() -> Result<(Manager, File)> {
 }
 
 pub fn start() -> Result<()> {
-    let (manager, _lock) = installed()?;
+    let (manager, _lock) = installed(&default_state_dir()?)?;
     manager.start()
 }
 
 pub fn stop() -> Result<()> {
-    let (manager, _lock) = installed()?;
+    let state = default_state_dir()?;
+    let (manager, _lock) = installed(&state)?;
+    let _session = pairing::session_lock(&state)?;
     manager.stop()
 }
 
 pub fn uninstall() -> Result<()> {
     let state = default_state_dir()?;
-    let (manager, _lock) = installed()?;
+    let (manager, _lock) = installed(&state)?;
+    let _session = pairing::session_lock(&state)?;
     manager.disable()?;
     for path in [manager.path.clone(), state.join(BINARY), state.join(CONFIG)] {
         if path.try_exists()? {

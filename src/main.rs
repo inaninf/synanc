@@ -233,6 +233,11 @@ async fn main() -> Result<()> {
                     Pairing::Reuse
                 };
                 if print_only {
+                    let _session = if rotate {
+                        Some(pairing::session_lock(&state)?)
+                    } else {
+                        None
+                    };
                     let credential = read_or_rotate_pairing(&state, pairing)?;
                     println!("{credential}");
                     return Ok(());
@@ -320,8 +325,8 @@ async fn run_server(config: service::Settings, state: PathBuf, startup: Startup)
     let address = listener.local_addr()?;
     // Preserve the previous pairing if the library scan or listener setup fails.
     let identity = {
-        let _lock = match pairing {
-            Pairing::Rotate => Some(rotation_lock(&state)?),
+        let _locks = match pairing {
+            Pairing::Rotate => Some((pairing::session_lock(&state)?, rotation_lock(&state)?)),
             Pairing::Reuse => None,
         };
         Identity::load(&mut library.identity, &state, pairing)?

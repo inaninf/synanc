@@ -141,9 +141,7 @@ fn outcome(result: Result<pairing::Outcome>) -> Value {
 
 fn revoke(state: &Path) -> Result<()> {
     service::settings(state)?;
-    let lock = crate::open_private_file(&state.join("pairing.lock"))?;
-    lock.try_lock()
-        .context("Close the other pairing session first")?;
+    let _lock = pairing::session_lock(state)?;
     read_or_rotate_pairing(state, Pairing::Rotate)?;
     Ok(())
 }
