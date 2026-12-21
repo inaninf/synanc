@@ -12,16 +12,39 @@ install the CLI and choose the directory to serve. Run these commands as your lo
 ```sh
 cargo install --locked --path .
 synanc install "$HOME/Books"
-synanc status
+synanc ui
 ```
 
 The first install reads every book once. It saves a private copy of the server and starts it
-at login using a macOS LaunchAgent or a Linux systemd user service. Wait for `synanc status`
-to say `Ready` before pairing.
+at login using a macOS LaunchAgent or a Linux systemd user service. Wait for **Ready** in
+the dashboard or `synanc status` before pairing.
 
 The installed server listens on **all IPv4 interfaces** on port 8787, including when you change
 networks. Anyone who can reach the port can attempt a TLS handshake. To bind to one address,
 add `--listen 192.168.1.10:8787` to `synanc install`. That address must be available at startup.
+
+### Manage the library
+
+Run `synanc ui` to open the dashboard in your default browser. On macOS you can also double-click
+[Synanc.command](launchers/Synanc.command) in Finder and leave its Terminal window open.
+On Linux, copy [dev.synanc.desktop](launchers/dev.synanc.desktop) into
+`~/.local/share/applications/` to launch synanc from your application menu.
+Both shortcuts use the installed copy, so update it before using them for the first time.
+
+The dashboard shows the configured folder, file counts, size and reader service status.
+You can stop and start the service, pair a reader or revoke access for all readers.
+Closing the dashboard leaves the service alone.
+
+Opening the dashboard or clicking **Rescan** compares the folder with a snapshot of the
+server's digest cache. Each check reads the contents of new files and files whose metadata
+changed. A move can appear as a missing path and an addition. A server restart or a reader
+request can refresh the cache independently of the dashboard. Only the reader knows which
+files it has installed. Tap **Sync** there to apply changes.
+
+Management runs on a separate, temporary HTTP port on `127.0.0.1`. Each launch uses a fresh
+key. The dashboard exits after two minutes without authenticated requests. If the browser
+doesn't open, run `synanc ui --no-open` and open the printed link on the same laptop.
+Keep that link private. It grants control of the service while the dashboard is running.
 
 ### Updates and service controls
 
@@ -67,10 +90,11 @@ Build updates with the same Android signing key to keep the saved pairing and in
 
 ## Pair and sync
 
-1. Connect the laptop and reader to the same Wi-Fi. Run `synanc pairing` on the laptop and
-   leave the terminal open. On a reader with a saved laptop, tap Pair again to replace it.
+1. Connect the laptop and reader to the same Wi-Fi. Click **Pair reader** in the dashboard
+   or run `synanc pairing` and leave the terminal open. On a reader with a saved laptop,
+   tap Pair again to replace it.
 2. Tap Browse, select the laptop, enter the eight digits and tap Pair laptop. For manual entry,
-   use the laptop's local hostname or Wi-Fi IP and the **temporary port** printed in the terminal.
+   use the laptop's local hostname or Wi-Fi IP and the **temporary port** shown on the laptop.
    The reader switches to the HTTPS port automatically. Pairing checks access to the library
    before saving the new credentials. No books are copied yet.
 3. Grant synanc all-files access. Select the volume and the book folder relative to that volume.
@@ -86,7 +110,7 @@ Use separate destination folders. For example, if synanc already manages `Books`
 to manage `Books/Shelf` separately because both indexes could claim the same files.
 
 The temporary pairing listener closes after one successful exchange, three attempts, two minutes
-or Ctrl-C. HTTPS keeps running. If you run out of time, run `synanc pairing` again and browse again.
+or cancellation. HTTPS keeps running. If you run out of time, start pairing again and browse again.
 If a firewall blocks the temporary port, select Use a long code. Enter the normal HTTPS address
 and port (for example `Study-Mac.local:8787`) and the output of `synanc pairing --print-only`.
 Keep that 64-character credential secret. It grants read access to the entire collection.
@@ -110,7 +134,9 @@ The server requires the token for every listing and download. Sync runs on reque
 
 ## Replace a reader
 
-If a reader is lost or the code is exposed, rotate the shared token on the laptop.
+If a reader is lost or the code is exposed, click **Revoke access** on the laptop and confirm.
+Then use **Pair reader** for each reader you still use. To revoke access and start a pairing
+session from the terminal, run the following command.
 
 ```sh
 synanc pairing --rotate

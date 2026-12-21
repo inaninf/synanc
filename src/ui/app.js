@@ -1,0 +1,292 @@
+const byId = id => document.getElementById(id);
+const pairing = byId("pairing");
+const keys = ["added", "changed", "missing"];
+const pageSize = 8;
+let key = location.hash.slice(1);
+history.replaceState(null, "", "/");
+try {
+    if (key) sessionStorage.setItem("session", key);
+    else key = sessionStorage.getItem("session");
+} catch {
+    // A browser with storage disabled can still use the original link.
+}
+
+let server = null;
+let working = false;
+let polling = false;
+let generation = 0;
+let filter = "all";
+let page = 0;
+let changes = [];
+let scanning = false;
+let expires = 0;
+
+function message(id, text = "") {
+    byId(id).textContent = text;
+    byId(id).hidden = !text;
+}
+
+async function api(action, keepalive = false) {
+    const response = await fetch("/api/" + action, {
+        method: "POST",
+        headers: { Authorization: "Bearer " + key },
+        credentials: "omit",
+        redirect: "error",
+        keepalive
+    }).catch(() => {
+        throw new Error("Lost contact with the dashboard. Open synanc again to reconnect.");
+    });
+    if ([401, 403].includes(response.status)) throw new Error("Open synanc again for a fresh link.");
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error);
+    return result;
+}
+
+function refreshButtons() {
+    const busy = working || !server;
+    byId("pair").disabled = busy || server.status !== "ready" || server.loopback;
+    byId("power").disabled = byId("revoke").disabled = busy;
+    byId("cancel-pair").disabled = working;
+    byId("scan").disabled = scanning || !server;
+    byId("scan").querySelector("span").textContent = scanning ? "Checking..." : "Rescan";
+}
+
+function showStatus(data) {
+    const missing = data.status === "missing";
+    const different = data.library !== server?.library;
+    server = missing ? null : data;
+    byId("setup").hidden = !missing;
+    byId("dashboard").hidden = missing;
+    refreshButtons();
+    if (missing) {
+        if (pairing.open) act("cancel");
+        return;
+    }
+
+    byId("name").textContent = data.library.split("/").pop() || "/";
+    byId("path").textContent = data.library;
+    const state = byId("state");
+    state.textContent = { ready: "Ready", waiting: "Not ready", outdated: "Restart needed" }[data.status];
+    state.classList.toggle("ready", data.status === "ready");
+    byId("address").textContent = data.live || data.listen;
+    byId("power").querySelector("span").textContent = data.live ? "Stop service" : "Start service";
+    const address = data.live || data.listen;
+    const network = address.startsWith("0.0.0.0:") ? "All IPv4 interfaces" :
+        address.startsWith("[::]:") ? "All IPv6 interfaces" : data.loopback ? "This laptop only" : "One address";
+    byId("network").textContent = network;
+    let detail = "";
+    if (data.status === "outdated") {
+        detail = "An earlier installation is still running. Run synanc install to activate " + data.listen + ".";
+    } else if (!data.live) {
+        detail = "Starting or stopped. If the service stays unavailable, check synanc status.";
+    } else if (data.loopback) {
+        detail = "Pairing over Wi-Fi needs a network address. This listener is local to the laptop.";
+    }
+    message("detail", detail);
+    if (different) {
+        byId("files").textContent = byId("size").textContent = "-";
+        byId("filters").hidden = byId("empty").hidden = byId("pager").hidden = true;
+        byId("changes").replaceChildren();
+        if (!scanning) scan();
+    }
+    if (data.pairing || pairing.open) showPairing(data.pairing);
+}
+
+function showPairing(session) {
+    if (session?.code) {
+        expires = Date.now() + session.remaining;
+        byId("digits").textContent = session.code.slice(0, 4) + " " + session.code.slice(4);
+        const host = server.hostname && server.listen.startsWith("0.0.0.0:")
+            ? server.hostname + ".local" : "the laptop's Wi-Fi IP";
+        byId("manual").textContent = "If Browse finds nothing, use " + host +
+            " with temporary port " + session.port + ".";
+        countdown();
+        if (!pairing.open) pairing.showModal();
+    } else {
+        pairing.close();
+        byId("digits").textContent = "";
+        if (session?.sent) message("notice", "Credentials sent. Finish setup on the reader.");
+        if (session?.error) message("error", session.error);
+    }
+}
+
+function countdown() {
+    const seconds = Math.max(0, Math.ceil((expires - Date.now()) / 1000));
+    byId("time").textContent = Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+    if (!seconds) byId("digits").textContent = "Expired";
+}
+
+async function poll() {
+    if (working || polling || !key) return;
+    const before = generation;
+    polling = true;
+    try {
+        const data = await api("status");
+        if (before === generation) {
+            if (!server) message("error");
+            showStatus(data);
+        }
+    } catch (error) {
+        if (before === generation) {
+            message(pairing.open ? "pair-error" : "error", error.message);
+            byId("state").textContent = "Unknown";
+            byId("state").classList.remove("ready");
+            server = null;
+            refreshButtons();
+        }
+    } finally {
+        polling = false;
+    }
+}
+
+async function act(action) {
+    if (working) return;
+    generation++;
+    working = true;
+    message("error");
+    message("notice");
+    message("pair-error");
+    refreshButtons();
+    try {
+        const result = await api(action);
+        if (action === "pair" || action === "cancel") showPairing(result);
+        if (action === "start") message("notice", "Start requested. The service checks the library at startup.");
+        if (action === "stop") message("notice", "Stop requested. The service starts again at login.");
+        if (action === "revoke") message("notice", "Access revoked. Pair each reader you still use.");
+    } catch (error) {
+        message(pairing.open ? "pair-error" : "error", error.message);
+    } finally {
+        working = false;
+        refreshButtons();
+        if (action === "cancel" && !pairing.open) byId("pair").focus();
+        if (action === "pair" && pairing.open) byId("cancel-pair").focus();
+        poll();
+    }
+}
+
+function confirmAction(action, title, consequence, label) {
+    byId("question").textContent = title;
+    byId("consequence").textContent = consequence;
+    byId("proceed").textContent = label;
+    byId("proceed").onclick = () => {
+        byId("confirm").close();
+        act(action);
+    };
+    byId("confirm").showModal();
+}
+
+function formatBytes(bytes) {
+    const units = ["B", "KB", "MB", "GB", "TB", "PB"];
+    let unit = 0;
+    while (bytes >= 1000 && unit < units.length - 1) {
+        bytes /= 1000;
+        unit++;
+    }
+    return bytes.toLocaleString(undefined, { maximumFractionDigits: 1 }) + " " + units[unit];
+}
+
+async function scan() {
+    scanning = true;
+    refreshButtons();
+    message("scan-error");
+    try {
+        const data = await api("scan");
+        if (data.library !== server?.library) return;
+        byId("files").textContent = data.files.toLocaleString();
+        byId("size").textContent = formatBytes(data.bytes);
+        const bars = document.querySelectorAll(".distribution i");
+        const labels = document.querySelectorAll(".legend b");
+        data.formats.forEach((count, i) => {
+            bars[i].style.width = (data.files ? 100 * count / data.files : 0) + "%";
+            labels[i].textContent = count.toLocaleString();
+        });
+        changes = keys.flatMap(kind => data[kind].map(path => ({ kind, path })));
+        document.querySelectorAll("[data-kind]").forEach(button => {
+            const kind = button.dataset.kind;
+            const count = kind === "all" ? changes.length : data[kind].length;
+            button.querySelector("span").textContent = count.toLocaleString();
+            button.disabled = !count;
+        });
+        filter = "all";
+        page = 0;
+        renderChanges();
+        const time = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+        message("checked", "Checked at " + time);
+    } catch (error) {
+        message("scan-error", "Scan failed. " + error.message);
+    } finally {
+        scanning = false;
+        refreshButtons();
+    }
+}
+
+function renderChanges() {
+    const rows = filter === "all" ? changes : changes.filter(item => item.kind === filter);
+    const offset = page * pageSize;
+    const end = Math.min(rows.length, offset + pageSize);
+    byId("filters").hidden = !changes.length;
+    byId("empty").hidden = changes.length > 0;
+    document.querySelectorAll("[data-kind]").forEach(button => {
+        button.setAttribute("aria-pressed", button.dataset.kind === filter);
+    });
+    const list = byId("changes");
+    list.replaceChildren();
+    for (const { kind, path } of rows.slice(offset, end)) {
+        const row = document.createElement("li");
+        const name = document.createElement("bdi");
+        name.textContent = path;
+        const tag = document.createElement("b");
+        tag.className = kind;
+        tag.textContent = kind[0].toUpperCase() + kind.slice(1);
+        row.append(name, tag);
+        list.append(row);
+    }
+    byId("pager").hidden = rows.length <= pageSize;
+    byId("prev").disabled = !page;
+    byId("next").disabled = end >= rows.length;
+    byId("pager").querySelector("span").textContent = (offset + 1) + " - " + end + " of " + rows.length;
+}
+
+byId("filters").onclick = event => {
+    const button = event.target.closest("button");
+    if (!button) return;
+    filter = button.dataset.kind;
+    page = 0;
+    renderChanges();
+};
+byId("next").onclick = () => { page++; renderChanges(); };
+byId("prev").onclick = () => { page--; renderChanges(); };
+byId("scan").onclick = scan;
+byId("pair").onclick = () => act("pair");
+byId("cancel-pair").onclick = () => act("cancel");
+pairing.oncancel = event => {
+    event.preventDefault();
+    act("cancel");
+};
+byId("power").onclick = () => {
+    if (!server.live) return act("start");
+    confirmAction("stop", "Stop the reader service?",
+        "This interrupts active transfers. The service starts again at login or when you start it here.",
+        "Stop service");
+};
+byId("revoke").onclick = () => confirmAction("revoke", "Revoke access for all readers?",
+    "Every reader will need to pair again. Transfers already authorized can finish. " +
+    "Copies on the readers stay in place.", "Revoke all readers");
+byId("back").onclick = () => byId("confirm").close();
+byId("help").onclick = () => byId("guide").showModal();
+byId("done").onclick = () => byId("guide").close();
+window.addEventListener("pagehide", () => {
+    if (pairing.open) api("cancel", true).catch(() => {});
+});
+if (!key) {
+    message("error", "This dashboard needs a private link. Open synanc again.");
+} else {
+    poll();
+    setInterval(() => {
+        if (pairing.open) {
+            countdown();
+            poll();
+        }
+    }, 1000);
+    setInterval(() => { if (!pairing.open) poll(); }, 5000);
+}

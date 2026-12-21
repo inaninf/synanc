@@ -191,14 +191,13 @@ pub fn install(library: Option<PathBuf>, listen: Option<SocketAddr>) -> Result<(
 
 pub fn status() -> Result<()> {
     let state = default_state_dir()?;
-    if !state.join(CONFIG).try_exists()? {
+    let Some((config, readiness)) = inspect(&state)? else {
         println!("Not installed");
         return Ok(());
-    }
-    let config = settings(&state)?;
+    };
     println!("Library: {}", config.library.display());
     println!("Configured address: {}", config.listen);
-    match readiness(&state, config.listen)? {
+    match readiness {
         Readiness::Ready => println!("Ready"),
         Readiness::RestartRequired(address) => {
             println!(
@@ -211,6 +210,15 @@ pub fn status() -> Result<()> {
         }
     }
     Ok(())
+}
+
+pub fn inspect(state: &Path) -> Result<Option<(Settings, Readiness)>> {
+    if !state.join(CONFIG).try_exists()? {
+        return Ok(None);
+    }
+    let config = settings(state)?;
+    let live = readiness(state, config.listen)?;
+    Ok(Some((config, live)))
 }
 
 fn installed() -> Result<(Manager, File)> {
@@ -231,16 +239,12 @@ fn installed() -> Result<(Manager, File)> {
 
 pub fn start() -> Result<()> {
     let (manager, _lock) = installed()?;
-    manager.start()?;
-    println!("Start requested. Check readiness with 'synanc status'.");
-    Ok(())
+    manager.start()
 }
 
 pub fn stop() -> Result<()> {
     let (manager, _lock) = installed()?;
-    manager.stop()?;
-    println!("Stopped until the next login or 'synanc start'.");
-    Ok(())
+    manager.stop()
 }
 
 pub fn uninstall() -> Result<()> {

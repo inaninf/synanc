@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>synanc &middot; Library overview</title>
+    <link rel="stylesheet" href="/style.css">
+    <script src="/app.js" defer></script>
+</head>
+<body>
+    <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+        <symbol id="book" viewBox="0 0 24 24">
+            <path d="M12 6c-3-2-7-2-10-1v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1Zm0 0v14"/>
+        </symbol>
+        <symbol id="lock" viewBox="0 0 24 24">
+            <rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/>
+        </symbol>
+        <symbol id="ask" viewBox="0 0 24 24">
+            <circle cx="12" cy="12" r="9.5"/><path d="M9 9a3 3 0 1 1 4.5 2.6Q12 12.5 12 14m0 3h.01"/>
+        </symbol>
+        <symbol id="refresh" viewBox="0 0 24 24">
+            <path d="M3 10a9 9 0 0 1 15-5l3 3m0-5v5h-5m5 6a9 9 0 0 1-15 5l-3-3m0 5v-5h5"/>
+        </symbol>
+        <symbol id="add" viewBox="0 0 24 24">
+            <rect x="3" y="3" width="13" height="18" rx="2"/><path d="M8 18h3m8-12v6m-3-3h6"/>
+        </symbol>
+        <symbol id="folder" viewBox="0 0 24 24">
+            <path d="M2 6a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2Z"/>
+        </symbol>
+        <symbol id="server" viewBox="0 0 24 24">
+            <rect x="2" y="4" width="20" height="7" rx="2"/><rect x="2" y="13" width="20" height="7" rx="2"/>
+            <path d="M6 7.5h.1M6 16.5h.1"/>
+        </symbol>
+        <symbol id="history" viewBox="0 0 24 24">
+            <path d="M3 4v6h6m-6 0a9 9 0 1 1 2 8m7-11v5l3 2"/>
+        </symbol>
+        <symbol id="icon-power" viewBox="0 0 24 24">
+            <path d="M12 2v10M6 5.5a9 9 0 1 0 12 0"/>
+        </symbol>
+    </svg>
+    <header>
+        <div class="wrap row">
+            <div class="brand"><svg aria-hidden="true"><use href="#book"/></svg>synanc</div>
+            <span class="local"><svg aria-hidden="true"><use href="#lock"/></svg>Local dashboard</span>
+            <button class="plain" id="help"><svg aria-hidden="true"><use href="#ask"/></svg>Help</button>
+        </div>
+    </header>
+    <main class="wrap">
+        <div class="row title">
+            <h1>Library overview</h1>
+            <button id="pair" class="primary" disabled><svg aria-hidden="true"><use href="#add"/></svg>
+                Pair reader</button>
+        </div>
+        <noscript>Enable JavaScript to manage synanc.</noscript>
+        <p id="notice" role="status" hidden></p>
+        <p id="error" class="warning" role="alert" hidden></p>
+        <section id="setup" hidden>
+            <h2>Install the laptop service</h2>
+            <p>In Terminal, run <code>synanc install "$HOME/Books"</code> with your library path.
+                The dashboard will update when installation finishes.</p>
+        </section>
+        <div id="dashboard" hidden>
+            <div class="grid">
+                <section class="library">
+                    <div class="row">
+                        <h2><svg aria-hidden="true"><use href="#folder"/></svg><span id="name"></span></h2>
+                        <button id="scan"><svg aria-hidden="true"><use href="#refresh"/></svg>
+                            <span>Rescan</span></button>
+                    </div>
+                    <p class="path" id="path"></p>
+                    <div class="stats">
+                        <div><strong id="files">&ndash;</strong>Files</div>
+                        <div><strong id="size">&ndash;</strong>Total size</div>
+                        <img alt="" src="/books.svg" width="168" height="112">
+                    </div>
+                    <div class="distribution" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+                    <ul class="legend">
+                        <li>EPUB <b></b></li><li>PDF <b></b></li><li>Comics <b></b></li><li>Other <b></b></li>
+                    </ul>
+                </section>
+                <section class="service">
+                    <div class="row">
+                        <h2><svg aria-hidden="true"><use href="#server"/></svg>Reader service</h2>
+                        <span id="state" class="badge"></span>
+                    </div>
+                    <dl>
+                        <div><dt>HTTPS listener</dt><dd id="address"></dd></div>
+                        <div><dt>Network</dt><dd id="network"></dd></div>
+                        <div><dt>Discovery</dt><dd>During pairing only</dd></div>
+                    </dl>
+                    <p class="hint" id="detail" hidden></p>
+                    <div class="actions">
+                        <button id="power"><svg aria-hidden="true"><use href="#icon-power"/></svg>
+                            <span>Start service</span></button>
+                        <button class="plain danger" id="revoke">Revoke access</button>
+                    </div>
+                </section>
+            </div>
+            <section class="changes">
+                <div class="row">
+                    <h2><svg aria-hidden="true"><use href="#history"/></svg>Library changes</h2>
+                    <span class="hint" id="checked" role="status"></span>
+                </div>
+                <p class="hint">Compared with the server's cached files. Tap Sync on the reader to apply changes.</p>
+                <p id="scan-error" class="warning" role="alert" hidden></p>
+                <div id="filters" role="group" aria-label="Filter changes" hidden>
+                    <button data-kind="all">All <span></span></button>
+                    <button data-kind="added">Added <span></span></button>
+                    <button data-kind="changed">Changed <span></span></button>
+                    <button data-kind="missing">Missing <span></span></button>
+                </div>
+                <ul id="changes"></ul>
+                <p id="empty" hidden>No file differences found under the current ignore rules.</p>
+                <div class="row" id="pager" hidden>
+                    <span class="hint"></span>
+                    <button id="prev">Previous</button><button id="next">Next</button>
+                </div>
+            </section>
+        </div>
+    </main>
+    <dialog id="pairing" aria-labelledby="pair-title">
+        <h2 id="pair-title">Pair a reader</h2>
+        <p>On the same Wi-Fi, open synanc and tap <b>Browse</b>. Select this laptop, enter these digits
+            and tap <b>Pair laptop</b>.</p>
+        <div id="digits"></div>
+        <p class="timer">Expires in <b id="time"></b> &middot; Three attempts</p>
+        <p id="manual"></p>
+        <p class="warning" id="pair-error" role="alert" hidden></p>
+        <div class="actions"><button id="cancel-pair">Cancel pairing</button></div>
+    </dialog>
+    <dialog id="confirm" aria-labelledby="question">
+        <h2 id="question"></h2>
+        <p id="consequence"></p>
+        <div class="actions">
+            <button id="back" autofocus>Cancel</button>
+            <button id="proceed" class="destructive"></button>
+        </div>
+    </dialog>
+    <dialog id="guide" aria-labelledby="guide-title">
+        <h2 id="guide-title">Using synanc</h2>
+        <p><b>Rescan</b> checks the laptop folder against the server's digest cache.
+            It leaves the cache and the reader untouched. A move appears as a missing path and an added path.</p>
+        <p><b>Pair reader</b> opens a temporary port for two minutes. If the reader has a saved laptop,
+            tap <b>Pair again</b> first. Each reader needs its own session.</p>
+        <p><b>Sync</b> on the reader requests a fresh list. The reader reuses matching books and
+            removes managed copies missing from the laptop. Ignored files stay on the reader.</p>
+        <p>Closing this page leaves the reader service running. Open synanc again for a new dashboard link.</p>
+        <div class="actions"><button id="done" class="primary">Done</button></div>
+    </dialog>
+</body>
+</html>

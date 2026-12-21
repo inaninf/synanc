@@ -1,7 +1,10 @@
+#[path = "service/dashboard.rs"]
+mod dashboard;
+
 use anyhow::{Result, ensure};
 use std::fs::{self, File, Permissions};
-use std::io::Write;
-use std::net::TcpListener;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -45,9 +48,10 @@ impl Fixture {
         }
     }
 
-    fn command(&self, args: &[&str]) -> Result<Output> {
+    fn process(&self) -> Result<Command> {
         let home = self.root();
-        Ok(Command::new(env!("CARGO_BIN_EXE_synanc"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_synanc"));
+        command
             .env_clear()
             .env("HOME", home)
             .env(
@@ -58,9 +62,12 @@ impl Fixture {
                     Path::new("/bin").to_owned(),
                 ])?,
             )
-            .current_dir(home)
-            .args(args)
-            .output()?)
+            .current_dir(home);
+        Ok(command)
+    }
+
+    fn command(&self, args: &[&str]) -> Result<Output> {
+        Ok(self.process()?.args(args).output()?)
     }
 
     fn success(&self, args: &[&str]) -> Result<String> {

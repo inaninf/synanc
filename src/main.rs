@@ -2,6 +2,7 @@ mod discovery;
 mod identity;
 mod pairing;
 mod service;
+mod ui;
 
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
@@ -71,6 +72,12 @@ enum Command {
     },
     /// Show the configured library, address and whether the service is ready
     Status,
+    /// Manage the installed service in a local browser
+    Ui {
+        /// Print the private dashboard link instead of opening the browser
+        #[arg(long)]
+        no_open: bool,
+    },
     /// Start the installed service
     Start,
     /// Stop serving until the next login or manual start
@@ -244,8 +251,17 @@ async fn main() -> Result<()> {
             } => discovery::run(listen, pairing_port, hostname.as_deref()),
             Command::Install { library, listen } => service::install(library, listen),
             Command::Status => service::status(),
-            Command::Start => service::start(),
-            Command::Stop => service::stop(),
+            Command::Ui { no_open } => ui::run(no_open).await,
+            Command::Start => {
+                service::start()?;
+                println!("Start requested. Check readiness with 'synanc status'.");
+                Ok(())
+            }
+            Command::Stop => {
+                service::stop()?;
+                println!("Stopped until the next login or 'synanc start'.");
+                Ok(())
+            }
             Command::Uninstall => service::uninstall(),
         };
     }

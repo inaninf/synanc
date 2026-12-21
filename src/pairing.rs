@@ -11,7 +11,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::time::timeout;
 
-const WINDOW: Duration = Duration::from_secs(120);
+pub const WINDOW: Duration = Duration::from_secs(120);
 const ATTEMPTS: usize = 3;
 
 fn short_code() -> Result<[u8; 8]> {

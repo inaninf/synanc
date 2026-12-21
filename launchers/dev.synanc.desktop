@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=synanc
+Comment=Manage the local book server
+Exec=/bin/sh -c "exec \\"\\${XDG_STATE_HOME:-\\$HOME/.local/state}/synanc/server\\" ui"
+Icon=accessories-dictionary
+Terminal=false
+Categories=Utility;

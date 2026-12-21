@@ -7,7 +7,7 @@ use tokio::process::Child;
 
 const SERVICE: &str = "_synanc._tcp";
 
-fn hostname() -> Option<String> {
+pub fn hostname() -> Option<String> {
     #[cfg(target_os = "macos")]
     let output = Command::new("scutil")
         .args(["--get", "LocalHostName"])
