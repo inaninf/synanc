@@ -217,6 +217,11 @@ private fun Destination.recover(paths: ManifestPaths, verified: (Path, Book) -> 
     return null
 }
 
+// An ancestor can already be a file in the new layout. Check it before
+// trying to open an obsolete child, even when the old operation is pending.
+private fun Destination.recoveryPath(path: String, paths: ManifestPaths): Path? =
+    if (layoutChanged(path, paths.key(path), paths)) null else resolveBook(path)
+
 private fun Destination.recoverRemoval(
     name: String,
     paths: ManifestPaths,
@@ -225,7 +230,7 @@ private fun Destination.recoverRemoval(
     val staged = attributes(retired) != null
     val digest = if (staged) null else records.entries()[name]
     if (!digest.isNullOrEmpty()) {
-        val path = resolveBook(name)
+        val path = recoveryPath(name, paths) ?: return records.forget(name)
         val attrs = attributes(path)
         if (attrs?.isRegularFile == true && verified(path, Book(name, attrs.size(), digest))) return
     }
@@ -239,7 +244,8 @@ private fun Destination.reconcilePublished(
     verified: (Path, Book) -> Boolean,
     source: String? = null,
 ): Book? {
-    val matches = verified(resolveBook(book.path), book)
+    val target = recoveryPath(book.path, paths)
+    val matches = target != null && verified(target, book)
     if (!matches) requireVacantIfRequested(book.path, paths)
     records.transaction {
         if (source != null) records.forget(source)
@@ -251,9 +257,10 @@ private fun Destination.reconcilePublished(
 
 private fun Destination.redirectStagedMove(move: PendingMove, paths: ManifestPaths): PendingMove {
     val path = move.book.path
-    if (!layoutChanged(path, paths.key(path), paths)) return move
+    val name = paths.key(path)
+    if (!layoutChanged(path, name, paths) && name !in paths.ignored) return move
 
-    // The obsolete target would block the new layout. Keep the book under a
+    // The obsolete target is ignored or blocks the new layout. Use a
     // private name so the normal planner can reuse it or retire it after all
     // downloads succeed. Journal that name before moving the only copy.
     val held = move.book.copy(path = "${stage.fileName}/held-${UUID.randomUUID()}")
@@ -286,8 +293,12 @@ private fun Destination.recoverMove(
     }
 
     requireVacantIfRequested(move.book.path, paths)
-    val ambiguous = move.direct && attributes(resolveBook(move.book.path)) != null
-    val intact = !ambiguous && move.from in entries && verified(resolveBook(move.from), move.book)
+    val ambiguous = if (move.direct) {
+        val target = recoveryPath(move.book.path, paths)
+        target == null || attributes(target) != null
+    } else false
+    val source = recoveryPath(move.from, paths)
+    val intact = !ambiguous && move.from in entries && source != null && verified(source, move.book)
     if (!intact) requireVacantIfRequested(move.from, paths)
     // Forgetting an unverified source without clearing the intent would make a
     // second recovery mistake an abandoned move for a published one.

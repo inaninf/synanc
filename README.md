@@ -164,9 +164,9 @@ applies if the laptop restores the old path during recovery and a reader file ha
 place. Retrying while the laptop still requests that path keeps the conflict intact. Move
 the other file somewhere safe on the reader, then sync again.
 
-If the laptop now needs a directory where an interrupted move would have put a file,
-the reader keeps the staged copy available for the new layout. It can still move the
-book locally even if the laptop changed its name again.
+If the laptop now ignores the destination of an interrupted move or needs a directory
+there, the reader keeps the staged copy available for the new layout. It can still move
+the book locally even if the laptop changed its name again.
 
 Keep the hidden `.synanc-*` staging folder in place. If it disappears, the reader rebuilds
 its index by checking matching files and leaves unrecognized copies alone. An upgrade from

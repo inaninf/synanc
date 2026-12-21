@@ -21,13 +21,14 @@ class IndexTest {
         folder: String,
         files: Map<String, String>,
         library: String = "original",
+        ignored: Set<String> = emptySet(),
         wrap: (Records) -> Records = { it },
     ): Counts {
         val books = files.map { (path, text) -> book(path, text.toByteArray()) }
         return Index(RuntimeEnvironment.getApplication()).use { index ->
             val bound = index.bind(volume, folder, library)
             val destination = Destination(bound.root, bound.stage, wrap(bound.records))
-            destination.synchronize(Manifest(library, books, emptySet()), false, {
+            destination.synchronize(Manifest(library, books, ignored), false, {
                 files.getValue(it.path).byteInputStream()
             }, {}, {})
         }
@@ -76,6 +77,41 @@ class IndexTest {
             index.invalidate(path)
             throw IOException("before staging")
         }
+    }
+
+    @Test fun interruptedCleanupAcceptsAFileWhereTheOldFolderWas() {
+        val original = mapOf("Shelf/book" to "story")
+        val latest = mapOf("Shelf" to "new edition")
+        for ((folder, next) in listOf("Move" to mapOf("other" to "story"), "Remove" to emptyMap())) {
+            sync(folder, original)
+            assertThrows(IOException::class.java) { sync(folder, next, wrap = ::stopAfterIntent) }
+            val root = volume.resolve(folder)
+            Files.move(root.resolve("Shelf"), root.resolve("aside"))
+            root.resolve("Shelf").toFile().writeText("new edition")
+            assertEquals(Counts(adopted = 1), sync(folder, latest))
+            assertEquals(Counts(), sync(folder, latest))
+            assertEquals(latest + ("aside/book" to "story"), readerFiles(root))
+        }
+    }
+
+    @Test fun publishedAdditionCannotBypassARealDirectoryConflict() {
+        val root = volume.resolve("Books")
+        assertThrows(IOException::class.java) {
+            sync("Books", mapOf("Shelf/book" to "story")) { index ->
+                object : Records by index {
+                    override fun record(book: Book) = throw IOException("before recording book")
+                }
+            }
+        }
+        root.resolve("Shelf/notes").toFile().writeText("reader note")
+        val latest = mapOf("Shelf" to "new edition")
+        assertThrows(IllegalArgumentException::class.java) { sync("Books", latest) }
+        Files.move(root.resolve("Shelf"), root.resolve("aside"))
+        root.resolve("Shelf").toFile().writeText("new edition")
+        assertEquals(Counts(adopted = 1), sync("Books", latest))
+        assertEquals(Counts(), sync("Books", latest))
+        val saved = mapOf("aside/book" to "story", "aside/notes" to "reader note")
+        assertEquals(latest + saved, readerFiles(root))
     }
 
     @Test fun aRevertedMoveOrRemovalCannotTrustAMissingSource() {
@@ -238,6 +274,30 @@ class IndexTest {
                 val saved = if (first == "Shelf") "saved" else "saved/notes"
                 assertEquals(latest + (saved to "notes") + ("old" to "reader copy"), readerFiles(root))
             }
+        }
+    }
+
+    @Test fun ignoredMoveTargetStaysUntouchedAcrossAnotherInterruption() {
+        val latest = mapOf("third" to "story")
+        val ignored = setOf("new")
+        for (hasNote in listOf(false, true)) {
+            val folder = "Books-$hasNote"
+            interruptStagedMove(folder, "new")
+            val root = volume.resolve(folder)
+            val extra = if (hasNote) mapOf("new" to "notes") else emptyMap()
+            if (hasNote) root.resolve("new").toFile().writeText("notes")
+            assertThrows(IOException::class.java) {
+                sync(folder, latest, ignored = ignored) { index ->
+                    object : Records by index {
+                        override fun record(book: Book) = throw IOException("before recording staged copy")
+                    }
+                }
+            }
+            assertEquals(Counts(moved = 1), sync(folder, latest, ignored = ignored))
+            assertEquals(Counts(), sync(folder, latest, ignored = ignored))
+            assertEquals(latest + extra, readerFiles(root))
+            sync(folder, emptyMap())
+            assertEquals(extra, readerFiles(root))
         }
     }
 
