@@ -13,25 +13,11 @@ install the CLI and choose the directory to serve. Run these commands as your lo
 cargo install --locked --path .
 synanc install "$HOME/Books"
 synanc status
-synanc pairing
 ```
 
 The first install reads every book once. It saves a private copy of the server and starts it
 at login using a macOS LaunchAgent or a Linux systemd user service. Wait for `synanc status`
-to say `Ready`, then run `synanc pairing` to display eight digits.
-
-Leave the terminal open while you pair. The temporary listener closes after one successful
-exchange, three attempts, two minutes or Ctrl-C. The HTTPS server keeps running. If you run out
-of time, run `synanc pairing` again and browse again to find the new port.
-
-Only `synanc pairing --print-only` prints the permanent 64-character credential without opening
-a listener. Keep it secret. It grants read access to the entire collection. Redirecting
-`synanc pairing` now skips discovery but still opens a short-code session.
-
-Nearby discovery uses Bonjour on macOS and the optional `avahi-publish-service` command and
-Avahi daemon on Linux. It publishes a name, host, HTTPS port and temporary pairing port on the
-local network. The pairing listener binds to the same IP as HTTPS. Browse requires a
-non-loopback IPv4 listener. You can also enter the address manually.
+to say `Ready` before pairing.
 
 The installed server listens on **all IPv4 interfaces** on port 8787, including when you change
 networks. Anyone who can reach the port can attempt a TLS handshake. To bind to one address,
@@ -61,34 +47,62 @@ Run `synanc pairing --listen 192.168.1.10:8787` in a second terminal with the sa
 address. The foreground server defaults to `127.0.0.1:8787`. Use the same `--state-dir` on
 both commands for a second library. The startup flag `--show-pairing` prints the long credential.
 
-## Install and sync
+## Install the reader app
 
-The Android build uses JDK 17 or 21, Android SDK Platform 35, and Build Tools 35.0.0. Set
-`ANDROID_HOME` to the SDK directory. Connect the Boox by USB, enable USB debugging, and run
-the following commands from the checkout.
+The ARM64 APK uses JDK 17 or 21, Android SDK Platform 35, Build Tools 35.0.0, the Android NDK
+and Rust. Set `ANDROID_HOME` to the SDK directory and `ANDROID_NDK_HOME` to your unpacked NDK.
+The latter defaults to `$ANDROID_HOME/ndk/31.0.16996043` (r31 beta 1, used on ARM64 Linux).
+Gradle builds the native pairing library. From the checkout, with the reader connected to ADB,
+run the following commands.
 
 ```sh
+rustup target add aarch64-linux-android
 cd android
 ./gradlew assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Build updates with the same Android signing key to keep the app's index across upgrades.
+Build updates with the same Android signing key to keep the saved pairing and index.
 
-1. On the Boox, grant synanc all-files access. Select the volume and the book folder relative to
-   that volume. For migration, choose the folder that already contains the Syncthing copy and
-   pause Syncthing for that folder.
-2. Connect both devices to home Wi-Fi. Tap Browse and select the laptop, or enter an address
-   such as `Study-Mac.local:8787` or `192.168.1.10:8787`. Prefer the Mac's local hostname so the
-   address keeps working after an IP change. If you saved an IP, browse again when it changes.
-3. Enter the code from the laptop and tap Sync. For later syncs, just tap Sync.
-4. Keep synanc in the foreground during the initial verification. The app keeps the screen awake.
-   Leaving the app requests cancellation. Tap Sync again to resume from completed files.
+## Pair and sync
 
-Browsing only suggests an address. The code contains the SHA-256 fingerprint of the laptop's
-self-signed certificate and a random 128-bit token. The app checks that exact certificate before
-sending the token. The server requires the token to list or download files. Sync starts only when
-requested and uses the active Wi-Fi connection.
+1. Connect the laptop and reader to the same Wi-Fi. Run `synanc pairing` on the laptop and
+   leave the terminal open. On a reader with a saved laptop, tap Pair again to replace it.
+2. Tap Browse, select the laptop, enter the eight digits and tap Pair laptop. For manual entry,
+   use the laptop's local hostname or Wi-Fi IP and the **temporary port** printed in the terminal.
+   The reader switches to the HTTPS port automatically. Pairing checks access to the library
+   before saving the new credentials. No books are copied yet.
+3. Grant synanc all-files access. Select the volume and the book folder relative to that volume.
+   For migration, choose the folder that already contains the Syncthing copy and pause Syncthing
+   for that folder.
+4. Tap Sync. Keep synanc in the foreground during the initial verification. The app keeps the
+   screen awake. Leaving the app requests cancellation. Tap Sync again to resume from completed files.
+
+For later syncs, just tap Sync. A Mac's local hostname usually survives an IP change. If you saved
+an IP, run `synanc pairing` and use Browse on the paired screen to refresh the address.
+
+The temporary pairing listener closes after one successful exchange, three attempts, two minutes
+or Ctrl-C. HTTPS keeps running. If you run out of time, run `synanc pairing` again and browse again.
+If a firewall blocks the temporary port, select Use a long code. Enter the normal HTTPS address
+and port (for example `Study-Mac.local:8787`) and the output of `synanc pairing --print-only`.
+Keep that 64-character credential secret. It grants read access to the entire collection.
+Redirecting `synanc pairing` now skips discovery but still opens a short-code session.
+
+### How pairing establishes trust
+
+Browse uses Bonjour on macOS and the optional `avahi-publish-service` command and Avahi daemon
+on Linux. It publishes the service name, host and both ports while pairing. It needs a
+non-loopback IPv4 listener. The temporary listener binds to the same IP as HTTPS.
+
+Discovery only suggests an address. The laptop and reader use the same pinned revision of
+[1Password's CPace library](https://github.com/1Password/cpace) to confirm that both know the
+eight digits without transmitting them. Each attempt uses a fresh exchange. After key confirmation,
+the laptop sends the HTTPS port and long credential encrypted with ChaCha20-Poly1305 under a
+key derived with HKDF-SHA256. The reader saves the long credential in app-private preferences.
+
+That credential contains the SHA-256 fingerprint of the laptop's self-signed certificate and
+a random 128-bit token. The reader checks the exact certificate before sending the token.
+The server requires the token for every listing and download. Sync runs on request over Wi-Fi.
 
 ## Replace a reader
 
@@ -97,6 +111,9 @@ If a reader is lost or the code is exposed, rotate the shared token on the lapto
 ```sh
 synanc pairing --rotate
 ```
+
+Rotation takes effect when the session opens, even if you cancel it. To revoke access with
+the service stopped, use `synanc pairing --rotate --print-only` and keep its output private.
 
 Pair each reader you still use with its own short session. Run `synanc pairing` without
 `--rotate` for each additional reader. The running server rejects the old token on

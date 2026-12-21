@@ -7,6 +7,14 @@ import java.net.InetAddress
 class NearbyAddressTest {
     private val ip = InetAddress.getByName("192.168.1.10")
 
+    @Test fun acceptOnlyAPortNumberFromThePairingRecord() {
+        assertEquals(51357, pairingPort("51357".toByteArray()))
+        assertNull(pairingPort(null))
+        for (text in listOf("", "0", "-1", "+8", "65536", "001234", "99999999999", "8/9", "8\n")) {
+            assertNull(pairingPort(text.toByteArray()))
+        }
+    }
+
     @Test fun preferTheMacLocalNameAcrossAddressChanges() {
         val address = nearbyAddress("Study-Mac.local".toByteArray(), listOf(ip), 8787)
         assertEquals("Study-Mac.local:8787", address)

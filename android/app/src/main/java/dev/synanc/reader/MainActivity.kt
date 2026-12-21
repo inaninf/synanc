@@ -29,10 +29,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("reader", MODE_PRIVATE) }
-    private lateinit var address: EditText
-    private lateinit var browse: Button
-    private var nearby: NearbyLaptops? = null
-    private lateinit var pairing: EditText
+    private lateinit var laptop: LaptopPanel
     private lateinit var folder: EditText
     private lateinit var volume: Spinner
     private var volumes = emptyList<StorageVolume>()
@@ -49,19 +46,14 @@ class MainActivity : Activity() {
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             insets
         }
-        address = findViewById(R.id.address)
-        browse = findViewById(R.id.browse)
-        browse.setOnClickListener { browseLaptops() }
-        pairing = findViewById(R.id.pairing)
         volume = findViewById(R.id.volume)
         folder = findViewById(R.id.folder)
         verify = findViewById(R.id.verify)
         sync = findViewById(R.id.sync)
         status = findViewById(R.id.status)
-        address.setText(prefs.getString("address", ""))
-        pairing.setText(prefs.getString("pairing", ""))
+        laptop = LaptopPanel(this, prefs, worker, ::wifi, ::showSyncSettings)
         folder.setText(prefs.getString("folder", "Books"))
-        status.text = prefs.getString("lastResult", "")
+        if (laptop.paired) status.text = prefs.getString("lastResult", "")
         sync.setOnClickListener {
             window.insetsController?.hide(WindowInsets.Type.ime())
             when {
@@ -80,13 +72,21 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        if (cancelRequested == null) {
+        if (cancelRequested == null && laptop.paired) {
+            showSyncSettings(true)
+        }
+        showVolumes(selectedDirectory()?.toString())
+    }
+
+    private fun showSyncSettings(visible: Boolean) {
+        findViewById<View>(R.id.book_settings).visibility = if (visible) View.VISIBLE else View.GONE
+        status.hint = null
+        if (visible) {
             val allowed = Environment.isExternalStorageManager()
             sync.setText(if (allowed) R.string.sync else R.string.permission)
             if (!allowed) status.text = ""
             status.hint = if (allowed) null else getString(R.string.permission_reason)
         }
-        showVolumes(selectedDirectory()?.toString())
     }
 
     private fun showVolumes(requested: String?, autoSelect: Boolean = false) {
@@ -101,7 +101,7 @@ class MainActivity : Activity() {
         }
         val index = volumes.indexOfFirst { it.directory.toString() == requested }
         volume.setSelection(if (autoSelect && volumes.size == 1) 1 else index + 1)
-        if (requested != null && index < 0) {
+        if (laptop.paired && requested != null && index < 0) {
             status.setText(R.string.missing_volume)
         }
     }
@@ -114,8 +114,7 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
-        nearby?.dismiss()
-        nearby = null
+        laptop.stop()
         super.onPause()
     }
 
@@ -141,7 +140,8 @@ class MainActivity : Activity() {
     }
 
     private fun setEditingEnabled(enabled: Boolean) {
-        for (field in listOf(address, browse, pairing, volume, folder, verify)) field.isEnabled = enabled
+        laptop.setEditingEnabled(enabled)
+        for (field in listOf(volume, folder, verify)) field.isEnabled = enabled
     }
 
     private fun wifi(): Network? {
@@ -152,29 +152,18 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun browseLaptops() {
-        window.insetsController?.hide(WindowInsets.Type.ime())
-        val network = wifi() ?: return status.setText(R.string.wifi_required)
-        status.text = ""
-        nearby = NearbyLaptops(this, network) { selected ->
-            address.setText(selected)
-            address.setSelection(selected.length)
-            if (pairing.text.isEmpty()) pairing.requestFocus()
-        }.also { it.show() }
-    }
-
     private fun startSync() {
         try {
             val selected = selectedDirectory() ?: error("Select a mounted storage volume")
             val folderName = folder.text.toString()
             val parts = components(folderName)
             val network = wifi() ?: return status.setText(R.string.wifi_required)
-            val host = address.text.toString().trim()
-            val code = pairing.text.toString().trim()
+            val host = laptop.host
+            val code = requireNotNull(prefs.getString("pairing", null))
             val remote = Remote(host, code) { network.openConnection(it, Proxy.NO_PROXY) }
             val verifyAll = verify.isChecked
             val cancelled = AtomicBoolean()
-            prefs.edit().putString("address", host).putString("pairing", code).putString("folder", folderName)
+            prefs.edit().putString("folder", folderName)
                 .putString("volume", selected.toString()).apply()
             cancelRequested = cancelled
             setEditingEnabled(false)
@@ -190,6 +179,7 @@ class MainActivity : Activity() {
                     checkRunning()
                     val manifest = remote.manifest()
                     checkRunning()
+                    prefs.edit().putString("address", host).apply()
                     var root = selected.toPath().toRealPath()
                     for (part in parts) root = ensureDirectory(root, part)
                     var lastUpdate = 0L

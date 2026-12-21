@@ -8,7 +8,60 @@ dependencies {
     testImplementation("org.json:json:20240303")
 }
 
+// Host tests load the same JNI entry point as the APK. Only the APK needs the Android NDK.
+val rustRoot = rootDir.parentFile
+val cargoOutput = rustRoot.resolve("target")
+val androidTarget = "aarch64-linux-android"
+val library = "libsynanc_pairing.so"
+val sdkDirectory = androidComponents.sdkComponents.sdkDirectory
+
+fun Exec.buildPairing() {
+    workingDir(rustRoot)
+    commandLine("cargo", "build", "--locked", "--release", "-p", "synanc-pairing",
+        "--features", "jni", "--target-dir", cargoOutput)
+    if (gradle.startParameter.isOffline) args("--offline")
+}
+
+val buildHostPairing = tasks.register<Exec>("buildHostPairing") {
+    buildPairing()
+}
+
+val buildAndroidPairing = tasks.register<Exec>("buildAndroidPairing") {
+    buildPairing()
+    args("--target", androidTarget)
+    val ndkHome = providers.environmentVariable("ANDROID_NDK_HOME")
+    doFirst {
+        val ndk = ndkHome.orNull?.let { file(it) }
+            ?: sdkDirectory.get().asFile.resolve("ndk/31.0.16996043")
+        val toolchain = ndk.resolve("toolchains/llvm/prebuilt").listFiles()
+            ?.singleOrNull { it.isDirectory }?.resolve("bin")
+            ?: error("Set ANDROID_NDK_HOME to the Android NDK directory")
+        val clang = toolchain.resolve("aarch64-linux-android30-clang")
+        environment("CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER", clang)
+        environment("CC_aarch64_linux_android", clang)
+        environment("AR_aarch64_linux_android", toolchain.resolve("llvm-ar"))
+    }
+}
+
+abstract class PairingLibraries : Sync() {
+    @get:OutputDirectory abstract val jniDirectory: DirectoryProperty
+}
+
+androidComponents.onVariants { variant ->
+    val build = variant.name.replaceFirstChar { it.uppercase() }
+    val libraries = tasks.register<PairingLibraries>("prepare${build}Pairing") {
+        dependsOn(buildAndroidPairing)
+        from(cargoOutput.resolve("$androidTarget/release/$library")) { into("arm64-v8a") }
+        into(jniDirectory)
+    }
+    variant.sources.jniLibs?.addGeneratedSourceDirectory(libraries, PairingLibraries::jniDirectory)
+}
+
 tasks.withType<Test>().configureEach {
+    dependsOn(buildHostPairing)
+    val host = cargoOutput.resolve("release")
+    inputs.file(host.resolve(System.mapLibraryName("synanc_pairing")))
+    systemProperty("java.library.path", host.absolutePath)
     val server = providers.environmentVariable("SYNANC_TEST_SERVER")
     inputs.property("synancServer", server.orElse(""))
     if (server.isPresent) inputs.file(server.get())

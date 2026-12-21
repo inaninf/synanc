@@ -13,6 +13,7 @@ import android.widget.TextView
 internal class NearbyLaptops(
     private val activity: Activity,
     private val network: Network,
+    private val forPairing: Boolean,
     private val choose: (String) -> Unit,
 ) : NsdManager.DiscoveryListener {
     private val manager = activity.getSystemService(NsdManager::class.java)
@@ -143,7 +144,10 @@ internal class NearbyLaptops(
             if (!resolving || !dialog.isShowing) return@runOnUiThread
             resolving = false
             val addresses = if (Build.VERSION.SDK_INT >= 34) info.hostAddresses else listOfNotNull(info.host)
-            val address = nearbyAddress(info.attributes["host"], addresses, info.port)
+            val port = if (forPairing) {
+                pairingPort(info.attributes["pair"]) ?: return@runOnUiThread fail()
+            } else info.port
+            val address = nearbyAddress(info.attributes["host"], addresses, port)
                 ?: return@runOnUiThread fail()
             dismiss()
             choose(address)

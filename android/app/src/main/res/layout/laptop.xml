@@ -1,0 +1,86 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical">
+
+    <TextView
+        android:id="@+id/setup_help"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:textColor="@android:color/black"
+        android:textSize="17sp" />
+
+    <TextView
+        android:id="@+id/address_label"
+        style="@style/Caption"
+        android:labelFor="@+id/address"
+        android:text="@string/address" />
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <EditText
+            android:id="@id/address"
+            style="@style/Field"
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:importantForAutofill="no"
+            android:inputType="textUri"
+            android:saveEnabled="false" />
+
+        <Button
+            android:id="@+id/browse"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:minHeight="48dp"
+            android:text="@string/browse"
+            android:textAllCaps="false" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/pairing_fields"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/code_label"
+            style="@style/Caption"
+            android:labelFor="@+id/pairing"
+            android:text="@string/short_code" />
+
+        <EditText
+            android:id="@id/pairing"
+            style="@style/Field"
+            android:importantForAutofill="no"
+            android:inputType="numberPassword"
+            android:saveEnabled="false" />
+
+        <Button
+            android:id="@+id/pair"
+            style="@style/PrimaryAction"
+            android:text="@string/pair" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/cancel_pairing"
+            style="@style/TextAction"
+            android:text="@string/cancel" />
+
+        <Button
+            android:id="@+id/change_method"
+            style="@style/TextAction"
+            android:layout_width="0dp"
+            android:layout_weight="1"
+            android:gravity="start|center_vertical" />
+    </LinearLayout>
+</LinearLayout>

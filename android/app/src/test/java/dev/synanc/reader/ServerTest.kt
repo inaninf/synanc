@@ -11,6 +11,7 @@ import java.io.InterruptedIOException
 import java.net.InetAddress
 import java.net.Proxy
 import java.net.ServerSocket
+import java.net.Socket
 import java.net.URL
 import java.nio.file.Files
 import java.nio.file.Path
@@ -67,6 +68,49 @@ private class Server(
     }
 }
 
+private class PairingSession(exe: String, state: Path, https: String, rotate: Boolean = false) : Closeable {
+    private val process = ProcessBuilder(buildList {
+        addAll(listOf(exe, "pairing", "--state-dir", state.toString(), "--listen", https.removePrefix("https://")))
+        if (rotate) add("--rotate")
+    }).start()
+    private val diagnostics = process.errorStream.bufferedReader()
+    val address: String
+    val code: String
+
+    init {
+        try {
+            code = process.inputStream.bufferedReader().readLine()
+                ?: error("Could not start pairing: ${diagnostics.readText()}")
+            check(code.matches(Regex("[0-9]{8}")))
+            address = diagnostics.lineSequence().first { it.startsWith("Pairing address: ") }
+                .removePrefix("Pairing address: ")
+            check(address.startsWith("127.0.0.1:"))
+        } catch (failure: Throwable) {
+            close()
+            throw failure
+        }
+    }
+
+    fun pair(digits: String) = Socket(Proxy.NO_PROXY).use {
+        PairingSocket(it).receive(address, digits, InetAddress::getAllByName)
+    }
+
+    fun wrongCode() = (if (code.startsWith('0')) "1" else "0") + code.drop(1)
+
+    fun finished(success: Boolean) {
+        assertTrue(process.waitFor(5, TimeUnit.SECONDS))
+        assertEquals(success, process.exitValue() == 0)
+        assertFalse(diagnostics.readText().contains(code))
+        assertThrows(IOException::class.java) { pair(code) }
+    }
+
+    override fun close() {
+        process.destroy()
+        if (!process.waitFor(5, TimeUnit.SECONDS)) process.destroyForcibly().waitFor()
+        diagnostics.close()
+    }
+}
+
 class ServerTest {
     @get:Rule val temp = TemporaryFolder()
 
@@ -97,6 +141,86 @@ class ServerTest {
         }
         for (code in listOf("", "a".repeat(61), "a".repeat(63), "!".repeat(64))) {
             assertTrue(problem("laptop:8787", code).contains("64-character pairing code"))
+        }
+    }
+
+    @Test(timeout = 30_000) fun shortCodeDeliversCredentialsForPinnedHttpsOnce() {
+        val exe = serverExecutable()
+        val library = temp.newFolder("source").toPath()
+        val state = temp.newFolder("state").toPath()
+        val bytes = "a book".toByteArray()
+        Files.write(library.resolve("book"), bytes)
+        Server(exe, library, state).use { server ->
+            PairingSession(exe, state, server.address).use { session ->
+                repeat(2) {
+                    assertThrows(IOException::class.java) { session.pair(session.wrongCode()) }
+                }
+                val paired = session.pair(session.code)
+                session.finished(success = true)
+                assertEquals(server.address.removePrefix("https://"), paired.address)
+                assertTrue(paired.credential == server.pairing)
+                val remote = Remote(paired.address, paired.credential) { it.openConnection(Proxy.NO_PROXY) }
+                val book = remote.manifest().files.single()
+                assertArrayEquals(bytes, remote.blob(book).use { it.readBytes() })
+            }
+        }
+    }
+
+    @Test(timeout = 30_000) fun threeWrongCodesCloseOnlyThePairingListener() {
+        val exe = serverExecutable()
+        val library = temp.newFolder("source").toPath()
+        val state = temp.newFolder("state").toPath()
+        Server(exe, library, state).use { server ->
+            PairingSession(exe, state, server.address).use { session ->
+                repeat(3) {
+                    assertThrows(IOException::class.java) { session.pair(session.wrongCode()) }
+                }
+                session.finished(success = false)
+            }
+            assertTrue(server.remote().manifest().files.isEmpty())
+            PairingSession(exe, state, server.address).use { session ->
+                assertTrue(session.pair(session.code).credential == server.pairing)
+            }
+        }
+    }
+
+    @Test(timeout = 30_000) fun cancellingPairingClosesThePortWithoutUndoingRevocation() {
+        val exe = serverExecutable()
+        val library = temp.newFolder("source").toPath()
+        val state = temp.newFolder("state").toPath()
+        Server(exe, library, state).use { server ->
+            val cancelled = PairingSession(exe, state, server.address, rotate = true)
+            cancelled.close()
+            assertThrows(IOException::class.java) { cancelled.pair(cancelled.code) }
+            val denied = assertThrows(IOException::class.java) { server.remote().manifest() }
+            assertTrue(denied.message!!.contains("401"))
+            PairingSession(exe, state, server.address).use { session ->
+                val replacement = session.pair(session.code)
+                assertTrue(server.remote(replacement.credential).manifest().files.isEmpty())
+                session.finished(success = true)
+            }
+        }
+    }
+
+    @Test(timeout = 30_000) fun rejectedSecondSessionCannotRotateTheFirstSessionsToken() {
+        val exe = serverExecutable()
+        val library = temp.newFolder("source").toPath()
+        val state = temp.newFolder("state").toPath()
+        Server(exe, library, state).use { server ->
+            PairingSession(exe, state, server.address).use { first ->
+                val second = ProcessBuilder(exe, "pairing", "--rotate", "--state-dir", state.toString(),
+                    "--listen", server.address.removePrefix("https://")).start()
+                try {
+                    assertTrue(second.waitFor(5, TimeUnit.SECONDS))
+                    assertNotEquals(0, second.exitValue())
+                    assertTrue(second.errorStream.bufferedReader().readText().contains("another pairing"))
+                } finally {
+                    second.destroyForcibly()
+                }
+                val laptop = first.pair(first.code)
+                assertTrue(server.remote(laptop.credential).manifest().files.isEmpty())
+                first.finished(success = true)
+            }
         }
     }
 
@@ -192,7 +316,7 @@ class ServerTest {
         val bytes = "new edition".toByteArray()
         Files.write(library.resolve("Book.epub"), bytes)
         fun pairing(vararg options: String): String {
-            val command = ProcessBuilder(exe, "pairing", "--state-dir", state.toString(), *options)
+            val command = ProcessBuilder(exe, "pairing", "--print-only", "--state-dir", state.toString(), *options)
             val process = command.start()
             assertTrue(process.waitFor(5, TimeUnit.SECONDS))
             assertEquals(process.errorStream.bufferedReader().readText(), 0, process.exitValue())

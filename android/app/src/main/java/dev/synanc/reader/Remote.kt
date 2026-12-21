@@ -34,6 +34,18 @@ internal class PinnedTrust(private val pin: ByteArray) : X509TrustManager {
     }
 }
 
+internal fun laptopOrigin(address: String, help: String): URI {
+    val uri = try {
+        URI(if ("://" in address) address else "https://$address")
+    } catch (_: URISyntaxException) {
+        throw IllegalArgumentException(help)
+    }
+    require(uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.userInfo == null &&
+        uri.query == null && uri.fragment == null && (uri.path.isEmpty() || uri.path == "/") &&
+        (uri.port == -1 || uri.port in 1..65535)) { help }
+    return uri
+}
+
 internal class Remote(address: String, code: String, private val connect: (URL) -> URLConnection) {
     private val origin: URI
     private val auth: String
@@ -41,16 +53,7 @@ internal class Remote(address: String, code: String, private val connect: (URL) 
     private val hostnameVerifier: HostnameVerifier
 
     init {
-        val addressHelp = "Enter the laptop's HTTPS address and port, for example 192.168.1.10:8787"
-        val uri = try {
-            URI(if ("://" in address) address else "https://$address")
-        } catch (_: URISyntaxException) {
-            throw IllegalArgumentException(addressHelp)
-        }
-        require(uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.userInfo == null &&
-            uri.query == null && uri.fragment == null && (uri.path.isEmpty() || uri.path == "/") &&
-            (uri.port == -1 || uri.port in 1..65535)) { addressHelp }
-        origin = uri
+        origin = laptopOrigin(address, "Enter the laptop's HTTPS address and port, for example 192.168.1.10:8787")
         val key = try {
             Base64.getUrlDecoder().decode(code.trim())
         } catch (_: IllegalArgumentException) {

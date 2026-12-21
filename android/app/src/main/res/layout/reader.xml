@@ -23,87 +23,49 @@
             android:textSize="30sp"
             android:textStyle="bold" />
 
-        <TextView
-            style="@style/Caption"
-            android:labelFor="@+id/address"
-            android:text="@string/address" />
+        <include layout="@layout/laptop" />
+
         <LinearLayout
+            android:id="@+id/book_settings"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
+            android:orientation="vertical">
 
+            <TextView
+                style="@style/Caption"
+                android:labelFor="@+id/volume"
+                android:text="@string/volume" />
+            <Spinner
+                android:id="@id/volume"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:minHeight="48dp"
+                android:saveEnabled="false" />
+
+            <TextView
+                style="@style/Caption"
+                android:labelFor="@+id/folder"
+                android:text="@string/folder" />
             <EditText
-                android:id="@id/address"
+                android:id="@id/folder"
                 style="@style/Field"
-                android:layout_width="0dp"
-                android:layout_weight="1"
                 android:importantForAutofill="no"
-                android:inputType="textUri" />
+                android:inputType="textNoSuggestions" />
+
+            <CheckBox
+                android:id="@+id/verify"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:minHeight="48dp"
+                android:text="@string/recheck"
+                android:textSize="16sp" />
 
             <Button
-                android:id="@+id/browse"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
-                android:minHeight="48dp"
-                android:text="@string/browse"
-                android:textAllCaps="false" />
+                android:id="@+id/sync"
+                style="@style/PrimaryAction"
+                android:text="@string/sync" />
         </LinearLayout>
-
-        <TextView
-            style="@style/Caption"
-            android:labelFor="@+id/pairing"
-            android:text="@string/pairing" />
-        <EditText
-            android:id="@id/pairing"
-            style="@style/Field"
-            android:importantForAutofill="no"
-            android:inputType="textPassword"
-            android:saveEnabled="false" />
-
-        <TextView
-            style="@style/Caption"
-            android:labelFor="@+id/volume"
-            android:text="@string/volume" />
-        <Spinner
-            android:id="@id/volume"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:minHeight="48dp"
-            android:saveEnabled="false" />
-
-        <TextView
-            style="@style/Caption"
-            android:labelFor="@+id/folder"
-            android:text="@string/folder" />
-        <EditText
-            android:id="@id/folder"
-            style="@style/Field"
-            android:importantForAutofill="no"
-            android:inputType="textNoSuggestions" />
-
-        <CheckBox
-            android:id="@+id/verify"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:minHeight="48dp"
-            android:text="@string/recheck"
-            android:textSize="16sp" />
-
-        <Button
-            android:id="@+id/sync"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:backgroundTint="@android:color/black"
-            android:minHeight="60dp"
-            android:text="@string/sync"
-            android:textAllCaps="false"
-            android:textColor="@android:color/white"
-            android:textSize="18sp"
-            android:textStyle="bold" />
 
         <TextView
             android:id="@+id/status"
