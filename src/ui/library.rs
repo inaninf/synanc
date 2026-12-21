@@ -1,10 +1,19 @@
 use crate::service;
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OpenFlags};
+use serde::Serialize;
 use serde_json::{Value, json};
 use std::path::Path;
 use synanc::Catalog;
 use tokio_util::sync::CancellationToken;
+
+#[derive(Default, Serialize)]
+struct FormatCounts {
+    epub: usize,
+    pdf: usize,
+    comics: usize,
+    other: usize,
+}
 
 fn database(state: &Path) -> Result<Connection> {
     Ok(Connection::open_with_flags(
@@ -25,7 +34,7 @@ pub fn preview(state: &Path, cancel: &CancellationToken) -> Result<Value> {
         Ok(())
     })
     .context("checking the library")?;
-    let mut formats = [0usize; 4];
+    let mut formats = FormatCounts::default();
     let mut bytes = 0u64;
     for file in &preview.files {
         bytes += file.size;
@@ -33,13 +42,12 @@ pub fn preview(state: &Path, cancel: &CancellationToken) -> Result<Value> {
             .extension()
             .and_then(|s| s.to_str())
             .unwrap_or("");
-        let kind = match extension.to_ascii_lowercase().as_str() {
-            "epub" => 0,
-            "pdf" => 1,
-            "cbz" | "cbr" => 2,
-            _ => 3,
-        };
-        formats[kind] += 1;
+        match extension.to_ascii_lowercase().as_str() {
+            "epub" => formats.epub += 1,
+            "pdf" => formats.pdf += 1,
+            "cbz" | "cbr" => formats.comics += 1,
+            _ => formats.other += 1,
+        }
     }
     Ok(json!({
         "library": settings.library,

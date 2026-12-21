@@ -160,7 +160,10 @@ fn preview_and_pair_against_an_installed_service() -> Result<()> {
     assert!(!status.to_string().contains(original.trim()));
     fs::write(fixture.root().join(library).join("First.EPUB"), "abc")?;
     let preview = ui.action("scan", 200)?;
-    assert_eq!(preview["formats"], json!([1, 0, 0, 1]));
+    assert_eq!(
+        preview["formats"],
+        json!({"epub": 1, "pdf": 0, "comics": 0, "other": 1})
+    );
     assert_eq!(preview["bytes"], 7);
     assert_eq!(preview["added"], json!(["First.EPUB"]));
     assert_eq!(ui.action("scan", 200)?, preview);

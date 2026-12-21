@@ -217,12 +217,17 @@ async function scan() {
         if (data.library !== server?.library) return;
         byId("files").textContent = data.files.toLocaleString();
         byId("size").textContent = formatBytes(data.bytes);
-        const bars = document.querySelectorAll(".distribution i");
-        const labels = document.querySelectorAll(".legend b");
-        data.formats.forEach((count, i) => {
-            bars[i].style.width = (data.files ? 100 * count / data.files : 0) + "%";
-            labels[i].textContent = count.toLocaleString();
-        });
+        const distribution = document.querySelector(".distribution");
+        distribution.replaceChildren();
+        for (const label of document.querySelectorAll(".legend [data-format]")) {
+            const format = label.dataset.format;
+            const count = data.formats[format];
+            label.querySelector("b").textContent = count.toLocaleString();
+            const bar = document.createElement("i");
+            bar.dataset.format = format;
+            bar.style.width = (data.files ? 100 * count / data.files : 0) + "%";
+            distribution.append(bar);
+        }
         changes = keys.flatMap(kind => data[kind].map(path => ({ kind, path })));
         document.querySelectorAll("[data-kind]").forEach(button => {
             const kind = button.dataset.kind;

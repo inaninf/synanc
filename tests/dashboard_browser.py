@@ -136,6 +136,14 @@ def check():
     browser.click("save")
     browser.wait("!el('editor').open && el('files').textContent === '0'")
     assert (books / ".synancignore").read_text() == "*.epub"
+    for i, suffix in enumerate(["EPUB", "pdf", "PDF", "cbz", "CBR", "cbr", "txt", "md", "jpg", "zip"]):
+        (books / f"{i}.{suffix}").write_bytes(b"book")
+    browser.click("scan")
+    browser.wait("el('files').textContent === '10'")
+    for name, count in {"epub": 1, "pdf": 2, "comics": 3, "other": 4}.items():
+        assert browser.js(f"return document.querySelector('.legend [data-format={name}] b').textContent") == str(count)
+        width = browser.js(f"return document.querySelector('.distribution [data-format={name}]').style.width")
+        assert width == f"{10 * count}%"
     print("Firefox dashboard checks passed")
 
 

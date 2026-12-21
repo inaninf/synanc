@@ -98,10 +98,10 @@ h2 svg { color: var(--green); width: 22px; height: 22px; }
 .legend b { color: var(--ink); font-weight: 600; }
 .legend li::before { content: ""; width: 10px; height: 10px; border-radius: 3px; }
 .distribution i, .legend li::before { background: var(--color); }
-.distribution :first-child, .legend :first-child { --color: #247c6c; }
-.distribution :nth-child(2), .legend :nth-child(2) { --color: #e1ab57; }
-.distribution :nth-child(3), .legend :nth-child(3) { --color: #7894bd; }
-.distribution :nth-child(4), .legend :nth-child(4) { --color: #afb9b3; }
+[data-format="epub"] { --color: #247c6c; }
+[data-format="pdf"] { --color: #e1ab57; }
+[data-format="comics"] { --color: #7894bd; }
+[data-format="other"] { --color: #afb9b3; }
 .service { display: flex; flex-direction: column; gap: 17px; }
 .service .row, .actions { flex-wrap: wrap; }
 .badge, #changes b {
