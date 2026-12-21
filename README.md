@@ -4,22 +4,47 @@ synanc copies a laptop directory to an Android e-reader over Wi-Fi. The Rust ser
 and Linux. The Kotlin app writes ordinary files into a folder on the reader's internal storage or
 microSD card.
 
-## Start the laptop server
+## Set up the laptop
 
-Build with Rust and a C compiler. The first start also uses the `openssl` command to generate the
-laptop's TLS certificate. Supply the laptop's Wi-Fi address and the directory containing the books.
+Use Rust, a C compiler and the `openssl` command for the initial certificate. From this checkout,
+install the CLI and choose the directory to serve. Run these commands as your login user.
 
 ```sh
-cargo run --release --locked -- "/path/to/Books" --listen 192.168.1.10:8787 --show-pairing
+cargo install --locked --path .
+synanc install "$HOME/Books"
+synanc status
+synanc pairing
 ```
 
-The first scan reads the collection once. When the server is ready, it prints its address and a
-secret pairing code. Paste that code into the reader app. On subsequent starts, omit
-`--show-pairing`. The default listen address is `127.0.0.1:8787`.
+The first install reads every book once. It saves a private copy of the server and starts it
+at login using a macOS LaunchAgent or a Linux systemd user service. Wait for `synanc status`
+to say `Ready`. Keep the pairing code secret. It grants read access to the entire collection.
 
-The certificate, reader token and digest cache live in `~/Library/Application Support/synanc` on
-macOS and `$XDG_STATE_HOME/synanc` on Linux (default `~/.local/state/synanc`). Use `--state-dir`
-for a second library. Each state directory belongs to one source directory.
+The installed server listens on **all IPv4 interfaces** on port 8787, including when you change
+networks. Anyone who can reach the port can attempt a TLS handshake. To bind to one address,
+add `--listen 192.168.1.10:8787` to `synanc install`. That address must be available at startup.
+
+### Updates and service controls
+
+From an updated checkout, replace the CLI and refresh the installed copy.
+
+```sh
+cargo install --locked --path . --force
+synanc install
+synanc status
+```
+
+This restarts the service with the same library, address, certificate, pairing code and hash cache.
+If activation fails, check the diagnostics from `synanc status` and retry `synanc install`.
+`synanc stop` stops the service until the next login or `synanc start`. `synanc uninstall`
+removes the login job, server copy and service settings. The CLI, books and private data remain.
+
+The certificate, key, reader token and digest cache live in `~/Library/Application Support/synanc`
+on macOS and `$XDG_STATE_HOME/synanc` on Linux (default `~/.local/state/synanc`). Keep this
+directory private and outside the library. Each state directory belongs to one source directory.
+
+For a foreground server, run `synanc "$HOME/Books" --listen 192.168.1.10:8787 --show-pairing`.
+Omitting `--listen` in this mode binds to `127.0.0.1:8787`. Use `--state-dir` for a second library.
 
 ## Install and sync
 
@@ -48,19 +73,18 @@ connection.
 
 ## Replace a reader
 
-If a reader is lost or the code is exposed, stop every server using that state directory.
-Start the server once with `--rotate-pairing`, using the same library and any custom
-`--state-dir` you used before.
+If a reader is lost or the code is exposed, rotate the shared token on the laptop.
 
 ```sh
-cargo run --release --locked -- "/path/to/Books" --listen 192.168.1.10:8787 --rotate-pairing
+synanc pairing --rotate
 ```
 
-The server prints a new code and starts serving. Enter it on every reader you still use.
-The old code can no longer fetch books. Files already on a lost reader remain there.
-Rotation keeps the laptop certificate, library identity and cached file hashes. While this
-server runs, it has exclusive use of the state directory. Omit the flag on later starts.
-To see the current code again without changing it, use `--show-pairing`.
+Enter the new code on every reader you still use. The running server rejects the old token on
+the next request, even over an open connection. An authorized transfer can finish. Files on a
+lost reader remain there. Rotation keeps the certificate, library identity and cached hashes.
+Use `synanc pairing` to see the code again. Add `--state-dir` for a custom foreground server.
+Stop any older server that lacks live rotation support first. The foreground startup option
+`--rotate-pairing` still requires exclusive access to the state directory.
 
 On a replacement reader, select an empty folder to download the library or choose the old
 folder on a surviving card to reuse matching files. A fresh installation cannot tell which

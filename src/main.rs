@@ -1,4 +1,5 @@
 mod identity;
+mod service;
 
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
@@ -58,6 +59,24 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Install and start at login, or update an existing installation from this binary
+    Install {
+        /// Laptop book folder. Omit when updating the installed service
+        library: Option<PathBuf>,
+        /// HTTPS socket (first install defaults to 0.0.0.0:8787 on all IPv4 networks)
+        #[arg(long)]
+        listen: Option<SocketAddr>,
+    },
+    /// Show the configured library, address and whether the service is ready
+    Status,
+    /// Start the installed service
+    Start,
+    /// Stop serving until the next login or manual start
+    Stop,
+    /// Remove the login service but keep the books, pairing and catalog
+    Uninstall,
+    #[command(hide = true)]
+    RunService { state: PathBuf },
     /// Print the saved pairing code without restarting the server
     Pairing {
         /// Revoke the current code for every reader before printing the new one
@@ -174,53 +193,97 @@ fn scan_library(catalog: &mut Catalog) -> Result<Manifest> {
 async fn main() -> Result<()> {
     let args = Args::parse();
     if let Some(command) = args.command {
-        match command {
+        return match command {
             Command::Pairing { rotate, state_dir } => {
                 let state = state_dir.map_or_else(default_state_dir, Ok)?;
                 println!("{}", saved_pairing(&state, rotate)?);
+                Ok(())
             }
-        }
-        return Ok(());
+            Command::RunService { state } => {
+                let config = service::settings(&state)?;
+                run_server(config, state, Startup::Managed).await
+            }
+            Command::Install { library, listen } => service::install(library, listen),
+            Command::Status => service::status(),
+            Command::Start => service::start(),
+            Command::Stop => service::stop(),
+            Command::Uninstall => service::uninstall(),
+        };
     }
     let library = args.library.context("supply a library directory")?;
-    let root = fs::canonicalize(library).context("opening library directory")?;
-    let state = match args.state_dir {
-        Some(path) => path,
-        None => default_state_dir()?,
-    };
-    let pairing = if args.rotate_pairing {
-        Pairing::Rotate
+    let state = args.state_dir.map_or_else(default_state_dir, Ok)?;
+    let startup = if args.rotate_pairing {
+        Startup::Rotate
+    } else if args.show_pairing {
+        Startup::ShowPairing
     } else {
-        Pairing::Reuse
+        Startup::Foreground
     };
-    let (server_lock, db_path) = prepare_state(&state, &root, pairing)?;
+    let config = service::Settings {
+        library,
+        listen: args.listen,
+    };
+    run_server(config, state, startup).await
+}
+
+enum Startup {
+    Managed,
+    Foreground,
+    ShowPairing,
+    Rotate,
+}
+
+struct IndexedLibrary {
+    catalog: Catalog,
+    identity: Connection,
+    lock: File,
+}
+
+fn index_library(state: &Path, library: &Path, pairing: Pairing) -> Result<IndexedLibrary> {
+    let root = fs::canonicalize(library).context("opening library directory")?;
+    let (lock, db_path) = prepare_state(state, &root, pairing)?;
     let open_db = || Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_WRITE);
     let mut catalog = Catalog::open(&root, open_db()?)?;
     eprintln!("Indexing the library. The first pass reads each source file.");
     scan_library(&mut catalog)?;
+    Ok(IndexedLibrary {
+        catalog,
+        identity: open_db()?,
+        lock,
+    })
+}
 
-    let listener = TcpListener::bind(args.listen)
+async fn run_server(config: service::Settings, state: PathBuf, startup: Startup) -> Result<()> {
+    let pairing = match startup {
+        Startup::Rotate => Pairing::Rotate,
+        _ => Pairing::Reuse,
+    };
+    let mut library = index_library(&state, &config.library, pairing)?;
+    let listener = TcpListener::bind(config.listen)
         .await
         .context("binding HTTPS listener")?;
     let address = listener.local_addr()?;
     // Preserve the previous pairing if the library scan or listener setup fails.
-    let mut db = open_db()?;
     let identity = {
-        let _lock = args
-            .rotate_pairing
-            .then(|| rotation_lock(&state))
-            .transpose()?;
-        Identity::load(&mut db, &state, pairing)?
+        let _lock = match pairing {
+            Pairing::Rotate => Some(rotation_lock(&state)?),
+            Pairing::Reuse => None,
+        };
+        Identity::load(&mut library.identity, &state, pairing)?
+    };
+    let _ready = match startup {
+        Startup::Managed => Some(service::mark_ready(&state)?),
+        _ => None,
     };
     eprintln!("Listening on https://{address}");
-    if args.show_pairing || args.rotate_pairing {
+    if matches!(startup, Startup::ShowPairing | Startup::Rotate) {
         println!("{}", identity.pairing_code);
     }
 
     let service = Service {
-        catalog: Mutex::new(catalog),
-        identity: Mutex::new(db),
-        _server_lock: server_lock,
+        catalog: Mutex::new(library.catalog),
+        identity: Mutex::new(library.identity),
+        _server_lock: library.lock,
     };
     serve(listener, identity.tls, service).await
 }

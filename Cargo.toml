@@ -16,7 +16,7 @@ hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 ignore = "0.4"
 rusqlite = { version = "0.33", features = ["bundled"] }
-rustix = { version = "1", features = ["fs", "time"] }
+rustix = { version = "1", features = ["fs", "process", "time"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -28,3 +28,9 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 tokio-util = { version = "0.7", features = ["io"] }
 unicode-normalization = "0.1"
 walkdir = "2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+plist = "1"
+
+[dev-dependencies]
+plist = "1"
