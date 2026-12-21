@@ -185,6 +185,45 @@ class ServerTest {
         }
     }
 
+    @Test(timeout = 30_000) fun localRotationRevokesAccessWithoutRestartingHttps() {
+        val exe = serverExecutable()
+        val library = temp.newFolder("source").toPath()
+        val state = temp.newFolder("state").toPath()
+        val bytes = "new edition".toByteArray()
+        Files.write(library.resolve("Book.epub"), bytes)
+        fun pairing(vararg options: String): String {
+            val command = ProcessBuilder(exe, "pairing", "--state-dir", state.toString(), *options)
+            val process = command.start()
+            assertTrue(process.waitFor(5, TimeUnit.SECONDS))
+            assertEquals(process.errorStream.bufferedReader().readText(), 0, process.exitValue())
+            return process.inputStream.bufferedReader().readLines().single()
+        }
+        val replacement = Server(exe, library, state).use { server ->
+            val oldCode = pairing()
+            assertTrue(oldCode == server.pairing)
+            val old = server.remote(oldCode)
+            val before = old.manifest()
+            val book = before.files.single()
+            assertArrayEquals(bytes, old.blob(book).use { it.readBytes() })
+
+            val next = pairing("--rotate")
+            assertTrue(next != oldCode && pairing() == next)
+            val denied = assertThrows(IOException::class.java) { old.manifest() }
+            assertTrue(denied.message.orEmpty().contains("HTTP 401"))
+            val deniedBook = assertThrows(IOException::class.java) { old.blob(book).close() }
+            assertTrue(deniedBook.message.orEmpty().contains("HTTP 401"))
+            val fresh = server.remote(next)
+            assertEquals(before, fresh.manifest())
+            assertArrayEquals(bytes, fresh.blob(book).use { it.readBytes() })
+            next
+        }
+        assertTrue(pairing() == replacement)
+        Server(exe, library, state).use { server ->
+            assertTrue(server.pairing == replacement)
+            assertEquals(1, server.remote(replacement).manifest().files.size)
+        }
+    }
+
     @Test(timeout = 120_000) fun generatedHistoriesOverHttps() {
         val exe = serverExecutable()
         val seed = System.getenv("SYNANC_TEST_SEED")?.toInt()

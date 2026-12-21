@@ -2,7 +2,7 @@ mod identity;
 
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use futures_util::TryStreamExt;
 use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
 use hyper::body::{Frame, Incoming};
@@ -21,7 +21,6 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use subtle::ConstantTimeEq;
 use synanc::{Catalog, Manifest};
 use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
@@ -33,11 +32,16 @@ const MAX_CONNECTIONS: usize = 32;
 #[derive(Parser)]
 #[command(
     version,
+    arg_required_else_help = true,
+    args_conflicts_with_subcommands = true,
     about = "Serve a read-only book collection to a paired reader"
 )]
 struct Args {
+    #[command(subcommand)]
+    command: Option<Command>,
     /// Directory containing the laptop's books
-    library: PathBuf,
+    #[arg(required = true)]
+    library: Option<PathBuf>,
     /// Bind to the laptop's Wi-Fi IP to allow the reader to connect
     #[arg(long, default_value = "127.0.0.1:8787")]
     listen: SocketAddr,
@@ -52,13 +56,25 @@ struct Args {
     rotate_pairing: bool,
 }
 
+#[derive(Subcommand)]
+enum Command {
+    /// Print the saved pairing code without restarting the server
+    Pairing {
+        /// Revoke the current code for every reader before printing the new one
+        #[arg(long)]
+        rotate: bool,
+        /// Use the state of a foreground server with a custom state directory
+        #[arg(long)]
+        state_dir: Option<PathBuf>,
+    },
+}
+
 type Body = UnsyncBoxBody<Bytes, io::Error>;
 
 struct Service {
     catalog: Mutex<Catalog>,
-    authorization: String,
-    // No other server may rotate the token while requests can still use this copy.
-    _pairing_lock: File,
+    identity: Mutex<Connection>,
+    _server_lock: File,
 }
 
 fn default_state_dir() -> Result<PathBuf> {
@@ -87,6 +103,32 @@ fn open_private_file(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
+// Older servers hold server.lock and keep their token in memory. Refuse to
+// revoke a code while any of them could still accept it.
+fn rotation_lock(state: &Path) -> Result<File> {
+    let lock = open_private_file(&state.join("server.lock"))?;
+    lock.try_lock()
+        .context("stop older synanc servers before rotating the pairing code")?;
+    Ok(lock)
+}
+
+fn saved_pairing(state: &Path, rotate: bool) -> Result<String> {
+    let path = state.join("synanc.sqlite3");
+    ensure!(
+        path.try_exists()?,
+        "no saved pairing in {}",
+        state.display()
+    );
+    if rotate {
+        let _lock = rotation_lock(state)?;
+        let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        Ok(Identity::load(&mut db, state, Pairing::Rotate)?.pairing_code)
+    } else {
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        Identity::saved_code(&db)
+    }
+}
+
 fn prepare_state(state: &Path, library: &Path, pairing: Pairing) -> Result<(File, PathBuf)> {
     DirBuilder::new()
         .recursive(true)
@@ -96,7 +138,7 @@ fn prepare_state(state: &Path, library: &Path, pairing: Pairing) -> Result<(File
         !state.canonicalize()?.starts_with(library),
         "state directory must be outside the library"
     );
-    let lock = open_private_file(&state.join("server.lock"))?;
+    let lock = open_private_file(&state.join("serving.lock"))?;
     let path = state.join("synanc.sqlite3");
     match pairing {
         Pairing::Rotate => {
@@ -131,7 +173,17 @@ fn scan_library(catalog: &mut Catalog) -> Result<Manifest> {
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> Result<()> {
     let args = Args::parse();
-    let root = fs::canonicalize(&args.library).context("opening library directory")?;
+    if let Some(command) = args.command {
+        match command {
+            Command::Pairing { rotate, state_dir } => {
+                let state = state_dir.map_or_else(default_state_dir, Ok)?;
+                println!("{}", saved_pairing(&state, rotate)?);
+            }
+        }
+        return Ok(());
+    }
+    let library = args.library.context("supply a library directory")?;
+    let root = fs::canonicalize(library).context("opening library directory")?;
     let state = match args.state_dir {
         Some(path) => path,
         None => default_state_dir()?,
@@ -141,7 +193,7 @@ async fn main() -> Result<()> {
     } else {
         Pairing::Reuse
     };
-    let (pairing_lock, db_path) = prepare_state(&state, &root, pairing)?;
+    let (server_lock, db_path) = prepare_state(&state, &root, pairing)?;
     let open_db = || Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_WRITE);
     let mut catalog = Catalog::open(&root, open_db()?)?;
     eprintln!("Indexing the library. The first pass reads each source file.");
@@ -152,7 +204,14 @@ async fn main() -> Result<()> {
         .context("binding HTTPS listener")?;
     let address = listener.local_addr()?;
     // Preserve the previous pairing if the library scan or listener setup fails.
-    let identity = Identity::load(&mut open_db()?, &state, pairing)?;
+    let mut db = open_db()?;
+    let identity = {
+        let _lock = args
+            .rotate_pairing
+            .then(|| rotation_lock(&state))
+            .transpose()?;
+        Identity::load(&mut db, &state, pairing)?
+    };
     eprintln!("Listening on https://{address}");
     if args.show_pairing || args.rotate_pairing {
         println!("{}", identity.pairing_code);
@@ -160,8 +219,8 @@ async fn main() -> Result<()> {
 
     let service = Service {
         catalog: Mutex::new(catalog),
-        authorization: identity.authorization,
-        _pairing_lock: pairing_lock,
+        identity: Mutex::new(db),
+        _server_lock: server_lock,
     };
     serve(listener, identity.tls, service).await
 }
@@ -226,20 +285,31 @@ async fn handle_request(
     service: Arc<Service>,
     req: Request<Incoming>,
 ) -> Result<Response<Body>, Infallible> {
-    let provided = req
+    let Some(provided) = req
         .headers()
         .get(AUTHORIZATION)
-        .map(|h| h.as_bytes())
-        .unwrap_or_default();
-    if !bool::from(service.authorization.as_bytes().ct_eq(provided)) {
+        .and_then(|h| h.as_bytes().strip_prefix(b"Bearer "))
+        .filter(|token| token.len() == 22)
+    else {
         return Ok(error(StatusCode::UNAUTHORIZED));
-    }
-    if req.method() != Method::GET {
-        return Ok(error(StatusCode::METHOD_NOT_ALLOWED));
-    }
+    };
 
-    let path = req.uri().path().to_owned();
-    match tokio::task::spawn_blocking(move || service.get(&path)).await {
+    let token = provided.to_vec();
+    let response = tokio::task::spawn_blocking(move || {
+        let db = service
+            .identity
+            .lock()
+            .map_err(|_| anyhow::anyhow!("identity lock poisoned"))?;
+        if !identity::authorized(&db, &token)? {
+            return Ok(error(StatusCode::UNAUTHORIZED));
+        }
+        drop(db);
+        if req.method() != Method::GET {
+            return Ok(error(StatusCode::METHOD_NOT_ALLOWED));
+        }
+        service.get(req.uri().path())
+    });
+    match response.await {
         Ok(Ok(response)) => return Ok(response),
         Ok(Err(err)) => eprintln!("Request failed: {err:#}"),
         Err(err) => eprintln!("Request task failed: {err}"),

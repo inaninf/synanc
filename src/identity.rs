@@ -5,11 +5,11 @@ use rustls::ServerConfig;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use sha2::{Digest, Sha256};
 use std::{fs, path::Path, process::Command, sync::Arc};
+use subtle::ConstantTimeEq;
 use tokio_rustls::TlsAcceptor;
 
 pub struct Identity {
     pub tls: TlsAcceptor,
-    pub authorization: String,
     pub pairing_code: String,
 }
 
@@ -26,6 +26,17 @@ struct Credentials {
 }
 
 impl Identity {
+    // Read only the public certificate and token. Asking for a code must never
+    // initialize a new identity or require a second listener.
+    pub fn saved_code(db: &Connection) -> Result<String> {
+        let (pem, token): (Vec<u8>, Vec<u8>) = db.query_row(
+            "SELECT certificate, token FROM identity WHERE slot = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        pairing_code(&CertificateDer::from_pem_slice(&pem)?, &token)
+    }
+
     pub fn load(db: &mut Connection, state: &Path, pairing: Pairing) -> Result<Self> {
         // Two servers starting together must agree on the first pairing code.
         let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -75,10 +86,7 @@ impl Identity {
 
         let cert = CertificateDer::from_pem_slice(&credentials.certificate_pem)?;
         let key = PrivateKeyDer::from_pem_slice(&credentials.key_pem)?;
-        let token = credentials.token;
-        ensure!(token.len() == 16, "invalid saved reader token");
-        let mut code = Sha256::digest(&cert).to_vec();
-        code.extend_from_slice(&token);
+        let pairing_code = pairing_code(&cert, &credentials.token)?;
         let config = ServerConfig::builder()
             .with_no_client_auth()
             .with_single_cert(vec![cert], key)?;
@@ -86,10 +94,25 @@ impl Identity {
 
         Ok(Self {
             tls: TlsAcceptor::from(Arc::new(config)),
-            authorization: format!("Bearer {}", URL_SAFE_NO_PAD.encode(token)),
-            pairing_code: URL_SAFE_NO_PAD.encode(code),
+            pairing_code,
         })
     }
+}
+
+fn pairing_code(cert: &CertificateDer<'_>, token: &[u8]) -> Result<String> {
+    ensure!(token.len() == 16, "invalid saved reader token");
+    let mut code = Sha256::digest(cert).to_vec();
+    code.extend_from_slice(token);
+    Ok(URL_SAFE_NO_PAD.encode(code))
+}
+
+// A reader can reuse one HTTPS connection for thousands of books. End the
+// SQLite read on every request so the next one observes a committed rotation.
+pub fn authorized(db: &Connection, provided: &[u8]) -> Result<bool> {
+    let mut query = db.prepare_cached("SELECT token FROM identity WHERE slot = 1")?;
+    let token: [u8; 16] = query.query_row([], |row| row.get(0))?;
+    let expected = URL_SAFE_NO_PAD.encode(token);
+    Ok(bool::from(expected.as_bytes().ct_eq(provided)))
 }
 
 fn new_token() -> Result<Vec<u8>> {
