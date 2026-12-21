@@ -1,6 +1,6 @@
-use crate::{discovery, open_private_file, service};
+use crate::{discovery, open_private_file, saved_pairing, service};
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::net::SocketAddr;
 use std::path::Path;
 use std::time::Duration;
@@ -35,12 +35,7 @@ fn installed_listener(state: &Path) -> Result<SocketAddr> {
     Ok(address)
 }
 
-pub async fn run(
-    state: &Path,
-    foreground: Option<SocketAddr>,
-    credential: &str,
-    interactive: bool,
-) -> Result<()> {
+pub async fn run(state: &Path, foreground: Option<SocketAddr>, rotate: bool) -> Result<()> {
     let https = match foreground {
         Some(address) => address,
         None => installed_listener(state)?,
@@ -57,6 +52,8 @@ pub async fn run(
     let mut terminate = signal(SignalKind::terminate())?;
     let mut hangup = signal(SignalKind::hangup())?;
 
+    // Reject a busy or unbindable session before revoking any working credentials.
+    let credential = saved_pairing(state, rotate)?;
     if address.ip().is_unspecified() {
         eprintln!(
             "For manual pairing, use the laptop's Wi-Fi address with port {}.",
@@ -65,7 +62,7 @@ pub async fn run(
     } else {
         eprintln!("Pairing address: {address}");
     }
-    let publisher = if interactive && https.is_ipv4() && !https.ip().is_loopback() {
+    let publisher = if io::stdout().is_terminal() && https.is_ipv4() && !https.ip().is_loopback() {
         discovery::advertise(https, address.port())
     } else {
         None
@@ -75,7 +72,7 @@ pub async fn run(
     io::stdout().flush()?;
 
     let outcome = tokio::select! {
-        result = serve(listener, &code, https.port(), credential) =>
+        result = serve(listener, &code, https.port(), &credential) =>
             result.map(|()| eprintln!("Pairing credentials sent.")),
         _ = interrupt.recv() => Ok(()),
         _ = terminate.recv() => Ok(()),

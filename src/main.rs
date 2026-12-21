@@ -18,7 +18,7 @@ use identity::{Identity, Pairing};
 use rusqlite::{Connection, OpenFlags};
 use std::convert::Infallible;
 use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io::{self, IsTerminal};
+use std::io;
 use std::net::SocketAddr;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -149,7 +149,9 @@ fn saved_pairing(state: &Path, rotate: bool) -> Result<String> {
     if rotate {
         let _lock = rotation_lock(state)?;
         let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        Ok(Identity::load(&mut db, state, Pairing::Rotate)?.pairing_code)
+        let identity = Identity::load(&mut db, state, Pairing::Rotate)?;
+        eprintln!("Previous pairing revoked for all readers.");
+        Ok(identity.pairing_code)
     } else {
         let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         Identity::saved_code(&db)
@@ -209,15 +211,11 @@ async fn main() -> Result<()> {
                 state_dir,
             } => {
                 let state = state_dir.map_or_else(default_state_dir, Ok)?;
-                let credential = saved_pairing(&state, rotate)?;
-                if rotate {
-                    eprintln!("Previous pairing revoked for all readers.");
-                }
                 if print_only {
-                    println!("{credential}");
+                    println!("{}", saved_pairing(&state, rotate)?);
                     return Ok(());
                 }
-                pairing::run(&state, listen, &credential, io::stdout().is_terminal()).await
+                pairing::run(&state, listen, rotate).await
             }
             Command::RunService { state } => {
                 let config = service::settings(&state)?;
