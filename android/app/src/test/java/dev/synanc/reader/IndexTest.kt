@@ -153,6 +153,32 @@ class IndexTest {
         assertEquals(mapOf("Books/new" to "story"), readerFiles(volume))
     }
 
+    @Test fun aConflictingMoveTargetSurvivesReopeningBeforeStaging() {
+        val rename = mapOf("new" to "story")
+        for ((folder, stop) in listOf("Intent" to ::stopAfterIntent, "Invalidated" to ::stopAfterInvalidation)) {
+            sync(folder, mapOf("old" to "story"))
+            assertThrows(IOException::class.java) { sync(folder, rename, wrap = stop) }
+            val root = volume.resolve(folder)
+            root.resolve("new").toFile().writeText("reader note")
+            for (latest in listOf(rename, mapOf("new" to "revised"))) {
+                assertThrows(IllegalStateException::class.java) { sync(folder, latest) }
+                assertEquals(mapOf("old" to "story", "new" to "reader note"), readerFiles(root))
+            }
+            Files.move(root.resolve("new"), root.resolve("saved"))
+            assertEquals(Counts(moved = 1), sync(folder, rename))
+            assertEquals(Counts(), sync(folder, rename))
+            assertEquals(rename + ("saved" to "reader note"), readerFiles(root))
+        }
+    }
+
+    @Test fun aFreshBindingStillReplacesADifferingBook() {
+        val root = Files.createDirectory(volume.resolve("Books"))
+        root.resolve("new").toFile().writeText("older edition")
+        val latest = mapOf("new" to "revised")
+        assertEquals(Counts(downloaded = 1), sync("Books", latest))
+        assertEquals(latest, readerFiles(root))
+    }
+
     @Test fun stagedMoveSurvivesReopeningWithBothNamesReused() {
         sync("Books", mapOf("old" to "story"))
         assertThrows(IOException::class.java) {

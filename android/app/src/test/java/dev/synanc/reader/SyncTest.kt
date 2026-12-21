@@ -301,6 +301,19 @@ class SyncTest {
         assertEquals("reader copy", root.resolve(moved.path).toFile().readText())
         assertEquals("one", root.resolve(old.path).toFile().readText())
         assertEquals(old.sha256, records.entries()[old.path])
+
+        fun retry() = destination.synchronize(manifest, false, { throw AssertionError("unexpected transfer") }, {}, {})
+        repeat(2) {
+            val conflict = assertThrows(IllegalStateException::class.java) { retry() }
+            assertTrue(conflict.message.orEmpty().contains(moved.path))
+            assertEquals("reader copy", root.resolve(moved.path).toFile().readText())
+            assertEquals("one", root.resolve(old.path).toFile().readText())
+        }
+        Files.move(root.resolve(moved.path), root.resolve("saved"))
+        assertEquals(Counts(moved = 1), retry())
+        assertEquals(Counts(), retry())
+        val expected = mapOf("saved" to "reader copy", moved.path to "one", added.path to "two")
+        assertEquals(expected, readerFiles(root))
     }
 
     @Test fun aPendingMoveCannotPublishBytesChangedDuringADownload() {
@@ -423,6 +436,13 @@ class SyncTest {
     @Test fun aReplacedMoveTargetIsNotClaimedOnRecovery() {
         val moved = interruptMoveBeforeIndexWrite()
         root.resolve(moved.path).toFile().writeText("two")
+        val requested = Manifest("lib", listOf(moved), emptySet())
+        repeat(2) {
+            assertThrows(IllegalStateException::class.java) {
+                destination.synchronize(requested, false, { "one".byteInputStream() }, {}, {})
+            }
+            assertEquals("two", root.resolve(moved.path).toFile().readText())
+        }
         val empty = Manifest("lib", emptyList(), emptySet())
         destination.synchronize(empty, false, { error("unexpected download") }, {}, {})
         assertEquals("two", root.resolve(moved.path).toFile().readText())

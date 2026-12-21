@@ -250,6 +250,12 @@ class RecoveryTest {
                 card.interrupt("record added", after = false)
                 card.interrupt("record added", after)
                 card.root.resolve("added").toFile().writeText("reader only")
+                assertThrows(IllegalStateException::class.java) {
+                    card.open().synchronize(manifest(update), false, {
+                        update.getValue(it.path).byteInputStream()
+                    }, {}, {})
+                }
+                assertEquals("reader only", card.root.resolve("added").toFile().readText())
                 card.open().synchronize(manifest(emptyMap(), setOf("ignored")), false,
                     { error("unexpected transfer") }, {}, {})
                 assertEquals(extras + ("added" to "reader only"), readerFiles(card.root))

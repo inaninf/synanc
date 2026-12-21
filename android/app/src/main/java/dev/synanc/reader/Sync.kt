@@ -103,6 +103,7 @@ private class ManifestPaths(
     val files: Map<String, String>,
     val directories: Set<String>,
     val ignored: Set<String>,
+    val key: (String) -> String,
 ) {
     fun fileAbove(name: String): String? {
         var slash = name.indexOf('/')
@@ -139,7 +140,7 @@ private fun validatePaths(manifest: Manifest, stage: Path, key: (String) -> Stri
             }
         }
     }
-    return ManifestPaths(files, directories, ignored)
+    return ManifestPaths(files, directories, ignored, key)
 }
 
 internal fun hex(bytes: ByteArray): String {
@@ -181,24 +182,35 @@ internal class Destination(val root: Path, val stage: Path, val records: Records
     val retired: Path = stage.resolve("retired")
 }
 
+private fun requireVacant(target: Path) {
+    check(attributes(target) == null) { "Move the conflicting file at $target aside and run sync again." }
+}
+
+// Keep the intent while a requested target holds someone else's file. Otherwise
+// the next sync could mistake the conflict for an ordinary first-sync copy.
+private fun Destination.requireVacantIfRequested(book: Book, paths: ManifestPaths) {
+    val requested = paths.files[paths.key(book.path)] ?: return
+    requireVacant(resolveBook(requested))
+}
+
 // Forget the old name while our copy is still in staging. A crash can then
 // never leave a published move indistinguishable from a move that hasn't begun.
 private fun Destination.publishMove(move: PendingMove, target: Path) {
-    check(attributes(target) == null) { "Move the conflicting file at $target aside and run sync again." }
+    requireVacant(target)
     records.forget(move.from)
     Files.move(moving, target)
     records.record(move.book)
 }
 
-private fun Destination.recover(verified: (Path, Book) -> Boolean): Book? {
+private fun Destination.recover(paths: ManifestPaths, verified: (Path, Book) -> Boolean): Book? {
     val change = records.pending ?: return null
     when (change) {
         is PendingRemoval -> recoverRemoval(change.path, verified)
         is PendingAddition -> {
             // Until the atomic rename consumes the partial file, the target isn't ours.
-            if (attributes(partial) == null) return reconcilePublished(change.book, verified)
+            if (attributes(partial) == null) return reconcilePublished(change.book, paths, verified)
         }
-        is PendingMove -> return recoverMove(change, verified)
+        is PendingMove -> return recoverMove(change, paths, verified)
     }
     records.pending = null
     return null
@@ -218,10 +230,12 @@ private fun Destination.recoverRemoval(name: String, verified: (Path, Book) -> B
 
 private fun Destination.reconcilePublished(
     book: Book,
+    paths: ManifestPaths,
     verified: (Path, Book) -> Boolean,
     source: String? = null,
 ): Book? {
     val matches = verified(resolveBook(book.path), book)
+    if (!matches) requireVacantIfRequested(book, paths)
     records.transaction {
         if (source != null) records.forget(source)
         if (matches) records.record(book) else records.forget(book.path)
@@ -230,12 +244,16 @@ private fun Destination.reconcilePublished(
     return book.takeIf { matches }
 }
 
-private fun Destination.recoverMove(move: PendingMove, verified: (Path, Book) -> Boolean): Book? {
+private fun Destination.recoverMove(
+    move: PendingMove,
+    paths: ManifestPaths,
+    verified: (Path, Book) -> Boolean,
+): Book? {
     val entries = records.entries()
     if (move.direct) {
         // Old direct renames recorded the target before forgetting the source.
         // Without a target row, a matching copy alone cannot prove who put it there.
-        if (move.book.path in entries) return reconcilePublished(move.book, verified, move.from)
+        if (move.book.path in entries) return reconcilePublished(move.book, paths, verified, move.from)
     } else {
         if (attributes(moving) != null) {
             check(verified(moving, move.book)) { "Staged book changed at $moving" }
@@ -244,9 +262,10 @@ private fun Destination.recoverMove(move: PendingMove, verified: (Path, Book) ->
             return move.book
         }
         // The new protocol forgets the source while the book is still in staging.
-        if (move.from !in entries) return reconcilePublished(move.book, verified, move.from)
+        if (move.from !in entries) return reconcilePublished(move.book, paths, verified, move.from)
     }
 
+    requireVacantIfRequested(move.book, paths)
     val ambiguous = move.direct && attributes(resolveBook(move.book.path)) != null
     val intact = !ambiguous && move.from in entries && verified(resolveBook(move.from), move.book)
     // Forgetting an unverified source without clearing the intent would make a
@@ -316,7 +335,7 @@ internal fun Destination.synchronize(
     }
 
     checkRunning()
-    val recovered = recover { path, book ->
+    val recovered = recover(paths) { path, book ->
         val attrs = attributes(path)
         attrs?.isRegularFile == true && verified(path, book, attrs)
     }
@@ -396,14 +415,14 @@ internal fun Destination.synchronize(
     for ((index, move) in moves.withIndex()) {
         checkRunning()
         progress(Progress(index + 1, move.book.path, moves.size))
+        check(attributes(moving) == null) { "Unexpected file in staging: $moving" }
+        records.pending = move
         val source = resolveBook(move.from)
         val target = resolveBook(move.book.path)
-        check(attributes(target) == null) { "Reader file appeared at $target. Run sync again." }
+        requireVacant(target)
         // Other downloads may have taken minutes. An edit can preserve size and timestamp.
         check(verified(source, move.book)) { "Reader file changed at $source. Run sync again." }
         checkRunning()
-        check(attributes(moving) == null) { "Unexpected file in staging: $moving" }
-        records.pending = move
         records.invalidate(move.from)
         Files.move(source, moving, ATOMIC_MOVE)
         publishMove(move, target)

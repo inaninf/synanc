@@ -159,7 +159,9 @@ target, even if a file there has the expected digest.
 During a rename or removal, the reader moves the book into staging before forgetting its old
 path. After an interruption it rechecks an unstaged source and gives up the old name if the
 book is missing or different. Once staged, the book can finish moving without touching a new
-file at the old name. If another file appears at the new name, set it aside and retry.
+file at the old name. If another file appears at a planned move target, sync stops. Retrying
+while the laptop still requests that path keeps the conflict intact. Move the other file
+somewhere safe on the reader, then sync again.
 
 Keep the hidden `.synanc-*` staging folder in place. If it disappears, the reader rebuilds
 its index by checking matching files and leaves unrecognized copies alone. An upgrade from
