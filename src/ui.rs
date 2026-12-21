@@ -1,6 +1,7 @@
 //! The dashboard runs independently of the reader service, including while it is stopped.
 mod controls;
 mod library;
+mod pairing;
 
 use crate::{Body, default_state_dir, error, full};
 use anyhow::{Context, Result, anyhow};
@@ -177,7 +178,7 @@ impl Dashboard {
             return error(StatusCode::UNAUTHORIZED);
         }
         self.last_use.send_replace(Instant::now());
-        let result = if path == "/api/save-rules" {
+        let result = if matches!(path, "/api/save-rules" | "/api/pair-status" | "/api/cancel") {
             if req
                 .headers()
                 .get(CONTENT_TYPE)
@@ -185,16 +186,26 @@ impl Dashboard {
             {
                 return error(StatusCode::UNSUPPORTED_MEDIA_TYPE);
             }
-            let body = Limited::new(req.into_body(), 2 * 1024 * 1024).collect();
+            let edit = path == "/api/save-rules";
+            let cancel = path == "/api/cancel";
+            let limit = if edit { 2 * 1024 * 1024 } else { 64 };
+            let body = Limited::new(req.into_body(), limit).collect();
             let bytes = match tokio::time::timeout(Duration::from_secs(5), body).await {
                 Err(_) => return error(StatusCode::REQUEST_TIMEOUT),
                 Ok(Err(_)) => return error(StatusCode::PAYLOAD_TOO_LARGE),
                 Ok(Ok(body)) => body.to_bytes(),
             };
-            let Ok(edit) = serde_json::from_slice(&bytes) else {
-                return error(StatusCode::BAD_REQUEST);
-            };
-            self.controls.save_rules(edit).await
+            if edit {
+                let Ok(rules) = serde_json::from_slice(&bytes) else {
+                    return error(StatusCode::BAD_REQUEST);
+                };
+                self.controls.save_rules(rules).await
+            } else {
+                let Ok(id) = serde_json::from_slice::<String>(&bytes) else {
+                    return error(StatusCode::BAD_REQUEST);
+                };
+                self.controls.update_pairing(&id, cancel).await
+            }
         } else {
             if req.body().size_hint().exact() != Some(0) {
                 return error(StatusCode::BAD_REQUEST);

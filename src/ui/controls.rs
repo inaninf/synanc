@@ -1,26 +1,18 @@
+use super::pairing::BrowserPairing;
 use crate::{Pairing, discovery, pairing, read_or_rotate_pairing, service};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use synanc::IgnoreFile;
-use tokio::sync::{Mutex, Semaphore, oneshot};
-use tokio::task::{JoinHandle, spawn_blocking};
-use tokio::time::Instant;
+use tokio::sync::{Mutex, Semaphore};
+use tokio::task::spawn_blocking;
 
 pub(super) struct Controls {
     state: PathBuf,
     hostname: Option<String>,
     scan: Arc<Semaphore>,
-    pairing: Mutex<Option<Active>>,
-}
-
-struct Active {
-    code: String,
-    port: u16,
-    expires: Instant,
-    cancel: oneshot::Sender<()>,
-    outcome: JoinHandle<Result<pairing::Outcome>>,
+    pairing: Mutex<Option<BrowserPairing>>,
 }
 
 impl Controls {
@@ -34,9 +26,20 @@ impl Controls {
     }
 
     pub async fn shutdown(&self) {
-        if let Some(session) = self.pairing.lock().await.take() {
-            let _ = session.cancel.send(());
-            let _ = session.outcome.await;
+        if let Some(session) = self.pairing.lock().await.as_mut() {
+            session.cancel().await;
+        }
+    }
+
+    pub async fn update_pairing(&self, id: &str, cancel: bool) -> Result<Value> {
+        let mut pairing = self.pairing.lock().await;
+        let Some(session) = pairing.as_mut().filter(|s| s.belongs_to(id)) else {
+            return Ok(json!({"superseded": true}));
+        };
+        if cancel {
+            Ok(session.cancel().await)
+        } else {
+            Ok(session.poll().await)
         }
     }
 
@@ -71,71 +74,28 @@ impl Controls {
             })
             .await?;
         }
-        let mut pairing = self.pairing.lock().await;
-        match path {
-            "/api/status" => {
-                let mut status = spawn_blocking(move || status(&state)).await??;
-                status["hostname"] = json!(self.hostname);
-                if let Some(session) = pairing.as_ref() {
-                    if session.outcome.is_finished() {
-                        let session = pairing.take().expect("checked above");
-                        status["pairing"] = outcome(session.outcome.await?);
-                    } else {
-                        status["pairing"] = session.details();
-                    }
-                }
-                Ok(status)
-            }
-            "/api/pair" => {
-                ensure!(pairing.is_none(), "A pairing session is already open.");
-                let session = pairing::Session::open(&state, None, Pairing::Reuse).await?;
-                let (cancel, cancelled) = oneshot::channel();
-                let active = Active {
-                    code: std::str::from_utf8(&session.code)?.to_owned(),
-                    port: session.address.port(),
-                    expires: Instant::now() + pairing::WINDOW,
-                    cancel,
-                    outcome: tokio::spawn(session.run(true, async {
-                        let _ = cancelled.await;
-                    })),
-                };
-                let details = active.details();
-                *pairing = Some(active);
-                Ok(details)
-            }
-            "/api/cancel" => {
-                let Some(session) = pairing.take() else {
-                    return Ok(Value::Null);
-                };
-                let _ = session.cancel.send(());
-                Ok(outcome(session.outcome.await?))
-            }
-            _ => {
-                ensure!(pairing.is_none(), "Close pairing first.");
-                match path {
-                    "/api/start" => spawn_blocking(service::start).await??,
-                    "/api/stop" => spawn_blocking(service::stop).await??,
-                    "/api/revoke" => spawn_blocking(move || revoke(&state)).await??,
-                    _ => bail!("Unknown dashboard action."),
-                }
-                Ok(Value::Null)
-            }
+        if path == "/api/status" {
+            let mut status = spawn_blocking(move || status(&state)).await??;
+            status["hostname"] = json!(self.hostname);
+            return Ok(status);
         }
-    }
-}
-
-impl Active {
-    fn details(&self) -> Value {
-        let remaining = self.expires.saturating_duration_since(Instant::now());
-        json!({ "code": self.code, "port": self.port, "remaining": remaining.as_millis() })
-    }
-}
-
-fn outcome(result: Result<pairing::Outcome>) -> Value {
-    match result {
-        Ok(pairing::Outcome::Sent) => json!({"sent": true}),
-        Ok(pairing::Outcome::Cancelled) => Value::Null,
-        Err(err) => json!({"error": format!("{err:#}")}),
+        let mut pairing = self.pairing.lock().await;
+        ensure!(
+            !pairing.as_ref().is_some_and(BrowserPairing::is_open),
+            "A pairing session is already open. Close it first."
+        );
+        match path {
+            "/api/pair" => {
+                let session = pairing::Session::open(&state, None, Pairing::Reuse).await?;
+                let active = pairing.insert(BrowserPairing::start(session)?);
+                return Ok(active.poll().await);
+            }
+            "/api/start" => spawn_blocking(service::start).await??,
+            "/api/stop" => spawn_blocking(service::stop).await??,
+            "/api/revoke" => spawn_blocking(move || revoke(&state)).await??,
+            _ => bail!("Unknown dashboard action."),
+        }
+        Ok(Value::Null)
     }
 }
 

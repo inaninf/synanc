@@ -9,9 +9,9 @@ use synanc_pairing::{Challenge, GREETING, REPLY_LEN};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::time::timeout;
+use tokio::time::{Instant, sleep_until, timeout};
 
-pub const WINDOW: Duration = Duration::from_secs(120);
+const WINDOW: Duration = Duration::from_secs(120);
 const ATTEMPTS: usize = 3;
 
 fn short_code() -> Result<[u8; 8]> {
@@ -44,6 +44,7 @@ pub struct Session {
     listener: TcpListener,
     pub address: SocketAddr,
     pub code: [u8; 8],
+    pub expires: Instant,
     https: SocketAddr,
     credential: String,
 }
@@ -85,6 +86,7 @@ impl Session {
             listener,
             address,
             code,
+            expires: Instant::now() + WINDOW,
             https,
             credential,
         })
@@ -97,21 +99,24 @@ impl Session {
             None
         };
         let outcome = tokio::select! {
-            result = serve(self.listener, &self.code, self.https.port(), &self.credential) =>
-                result.map(|()| Outcome::Sent),
+            biased;
             _ = cancel => Ok(Outcome::Cancelled),
+            _ = sleep_until(self.expires) => Err(anyhow!("pairing expired. Start pairing again for a new code")),
+            result = accept_reader(self.listener, &self.code, self.https.port(), &self.credential) =>
+                result.map(|()| Outcome::Sent),
         };
         if let Some(mut helper) = publisher {
             // wait() first closes the helper's stdin, asking it to stop publication.
-            helper
-                .wait()
-                .await
-                .context("waiting for discovery cleanup")?;
+            if let Err(error) = helper.wait().await {
+                // Cleanup failure cannot undo a credential that already went out.
+                eprintln!("Could not confirm discovery stopped: {error}");
+            }
         }
         outcome
     }
 }
 
+#[derive(Debug)]
 pub enum Outcome {
     Sent,
     Cancelled,
@@ -146,12 +151,6 @@ pub async fn run(state: &Path, foreground: Option<SocketAddr>, pairing: Pairing)
         eprintln!("Pairing credentials sent.");
     }
     Ok(())
-}
-
-async fn serve(listener: TcpListener, code: &[u8; 8], port: u16, credential: &str) -> Result<()> {
-    timeout(WINDOW, accept_reader(listener, code, port, credential))
-        .await
-        .context("pairing expired. Run 'synanc pairing' for a new code")?
 }
 
 async fn accept_reader(
@@ -200,41 +199,45 @@ async fn authorize(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::time::Instant;
+
+    async fn session(state: &Path) -> Result<Session> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        Ok(Session {
+            _lock: session_lock(state)?,
+            address: listener.local_addr()?,
+            listener,
+            code: *b"01234567",
+            expires: Instant::now() + WINDOW,
+            https: "127.0.0.1:8787".parse()?,
+            credential: "a".repeat(64),
+        })
+    }
 
     #[tokio::test]
     async fn cancellation_releases_the_listener_and_pairing_lock() -> Result<()> {
         let state = tempfile::tempdir()?;
-        let lock_path = state.path().join("pairing.lock");
-        let lock = open_private_file(&lock_path)?;
-        lock.try_lock()?;
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let address = listener.local_addr()?;
-        let session = Session {
-            _lock: lock,
-            listener,
-            address,
-            code: *b"01234567",
-            https: "127.0.0.1:8787".parse()?,
-            credential: "a".repeat(64),
-        };
+        let session = session(state.path()).await?;
+        let address = session.address;
         assert!(matches!(
             session.run(false, async {}).await?,
             Outcome::Cancelled
         ));
-        open_private_file(&lock_path)?.try_lock()?;
+        session_lock(state.path())?;
         TcpListener::bind(address).await?;
         Ok(())
     }
 
     #[tokio::test(start_paused = true)]
     async fn unused_session_expires_and_drops_the_listener() -> Result<()> {
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let address = listener.local_addr()?;
-        let start = Instant::now();
-        let result = serve(listener, b"01234567", 8787, &"a".repeat(64)).await;
+        let state = tempfile::tempdir()?;
+        let session = session(state.path()).await?;
+        let address = session.address;
+        let expires = session.expires;
+        assert_eq!(expires - Instant::now(), Duration::from_secs(120));
+        tokio::time::advance(Duration::from_secs(17)).await;
+        let result = session.run(false, std::future::pending()).await;
         assert!(result.unwrap_err().to_string().contains("expired"));
-        assert_eq!(start.elapsed(), Duration::from_secs(120));
+        assert_eq!(Instant::now(), expires);
         TcpListener::bind(address).await?;
         Ok(())
     }

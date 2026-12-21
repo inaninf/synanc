@@ -123,6 +123,10 @@ to manage `Books/Shelf` separately because both indexes could claim the same fil
 
 The temporary pairing listener closes after one successful exchange, three attempts, two minutes
 or cancellation. HTTPS keeps running. If you run out of time, start pairing again and browse again.
+Keep the pairing tab open. If the dashboard loses contact with that tab for five seconds,
+it ends the session. Use **Cancel pairing** for immediate cancellation. If the reader already
+received credentials, the dashboard reports that even when you click Cancel. Use **Revoke access**
+to invalidate credentials already sent.
 Close pairing before stopping, updating or uninstalling the service or revoking credentials.
 This also applies to sessions opened in another dashboard or terminal.
 If a firewall blocks the temporary port, select Use a long code. Enter the normal HTTPS address

@@ -20,6 +20,9 @@ let page = 0;
 let changes = [];
 let scanning = false;
 let expires = 0;
+// Only the page that opened the code should keep it alive or cancel it.
+let pairingId = null;
+let cancelling = false;
 
 function message(id, text = "") {
     byId(id).textContent = text;
@@ -61,10 +64,7 @@ function showStatus(data) {
     byId("setup").hidden = !missing;
     byId("dashboard").hidden = missing;
     refreshButtons();
-    if (missing) {
-        if (pairing.open) act("cancel");
-        return;
-    }
+    if (missing) return;
 
     byId("name").textContent = data.library.split("/").pop() || "/";
     byId("path").textContent = data.library;
@@ -92,11 +92,12 @@ function showStatus(data) {
         byId("changes").replaceChildren();
         if (!scanning) scan();
     }
-    if (data.pairing || pairing.open) showPairing(data.pairing);
 }
 
 function showPairing(session) {
     if (session?.code) {
+        pairingId = session.id;
+        message("pair-error");
         expires = Date.now() + session.remaining;
         byId("digits").textContent = session.code.slice(0, 4) + " " + session.code.slice(4);
         const host = server.hostname && server.listen.startsWith("0.0.0.0:")
@@ -106,9 +107,15 @@ function showPairing(session) {
         countdown();
         if (!pairing.open) pairing.showModal();
     } else {
+        pairingId = null;
+        cancelling = false;
         pairing.close();
         byId("digits").textContent = "";
         if (session?.sent) message("notice", "Credentials sent. Finish setup on the reader.");
+        if (session?.cancelled) message("notice", "Pairing closed. No credentials were sent.");
+        if (session?.superseded) {
+            message("error", "Another pairing session started. Check the reader or revoke access if unsure.");
+        }
         if (session?.error) message("error", session.error);
     }
 }
@@ -124,6 +131,13 @@ async function poll() {
     const before = generation;
     polling = true;
     try {
+        if (pairingId) {
+            const result = await api(cancelling ? "cancel" : "pair-status", {
+                body: JSON.stringify(pairingId)
+            });
+            if (before === generation) showPairing(result);
+            return;
+        }
         const data = await api("status");
         if (before === generation) {
             if (!server) message("error");
@@ -131,7 +145,11 @@ async function poll() {
         }
     } catch (error) {
         if (before === generation) {
-            message(pairing.open ? "pair-error" : "error", error.message);
+            if (pairing.open) {
+                message("pair-error", error.message);
+                return;
+            }
+            message("error", error.message);
             byId("state").textContent = "Unknown";
             byId("state").classList.remove("ready");
             server = null;
@@ -151,7 +169,8 @@ async function act(action) {
     message("pair-error");
     refreshButtons();
     try {
-        const result = await api(action);
+        if (action === "cancel") cancelling = true;
+        const result = await api(action, action === "cancel" ? { body: JSON.stringify(pairingId) } : {});
         if (action === "pair" || action === "cancel") showPairing(result);
         if (action === "start") message("notice", "Start requested. The service checks the library at startup.");
         if (action === "stop") message("notice", "Stop requested. The service starts again at login.");
@@ -333,7 +352,10 @@ byId("back").onclick = () => byId("confirm").close();
 byId("help").onclick = () => byId("guide").showModal();
 byId("done").onclick = () => byId("guide").close();
 window.addEventListener("pagehide", () => {
-    if (pairing.open) api("cancel", { keepalive: true }).catch(() => {});
+    if (pairingId) {
+        cancelling = true;
+        api("cancel", { body: JSON.stringify(pairingId), keepalive: true }).catch(() => {});
+    }
 });
 if (!key) {
     message("error", "This dashboard needs a private link. Open synanc again.");
