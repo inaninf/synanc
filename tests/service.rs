@@ -91,7 +91,9 @@ fn update_and_removal_preserve_pairing_and_catalog() -> Result<()> {
         "127.0.0.1:9876",
     ];
     let output = fixture.success(&args)?;
-    let original = fixture.success(&["pairing"])?;
+    let stopped = fixture.command(&["pairing"])?;
+    assert!(!stopped.status.success() && stopped.stdout.is_empty());
+    let original = fixture.success(&["pairing", "--print-only"])?;
     assert_eq!(original.trim().len(), 64);
     assert!(!output.contains(original.trim()));
     assert!(!fs::read_to_string(&unit)?.contains(original.trim()));
@@ -124,8 +126,13 @@ fn update_and_removal_preserve_pairing_and_catalog() -> Result<()> {
     );
     let legacy = File::create(state.join("server.lock"))?;
     legacy.lock_shared()?;
-    assert!(!fixture.command(&["pairing", "--rotate"])?.status.success());
-    assert!(fixture.success(&["pairing"])? == original);
+    assert!(
+        !fixture
+            .command(&["pairing", "--rotate", "--print-only"])?
+            .status
+            .success()
+    );
+    assert!(fixture.success(&["pairing", "--print-only"])? == original);
     drop(legacy);
     fs::write(home.join("fail"), "")?;
     assert!(!fixture.command(&["uninstall"])?.status.success());
@@ -137,9 +144,9 @@ fn update_and_removal_preserve_pairing_and_catalog() -> Result<()> {
         fs::read_to_string(home.join("Reader's books & notes/Book"))?,
         "book"
     );
-    assert!(fixture.success(&["pairing"])? == original);
+    assert!(fixture.success(&["pairing", "--print-only"])? == original);
     fixture.success(&args)?;
-    assert!(fixture.success(&["pairing"])? == original);
+    assert!(fixture.success(&["pairing", "--print-only"])? == original);
     Ok(())
 }
 

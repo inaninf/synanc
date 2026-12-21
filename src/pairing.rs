@@ -1,0 +1,155 @@
+use crate::{discovery, open_private_file, service};
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use std::io::{self, Write};
+use std::net::SocketAddr;
+use std::path::Path;
+use std::time::Duration;
+use synanc_pairing::{Challenge, GREETING, REPLY_LEN};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::signal::unix::{SignalKind, signal};
+use tokio::time::timeout;
+
+const WINDOW: Duration = Duration::from_secs(120);
+const ATTEMPTS: usize = 3;
+
+fn short_code() -> Result<[u8; 8]> {
+    // Discard the incomplete last range so every eight-digit string is equally likely.
+    const RANGE: u32 = 100_000_000;
+    loop {
+        let n = getrandom::u32().map_err(|e| anyhow!("{e}"))?;
+        if n < u32::MAX - u32::MAX % RANGE {
+            let digits = format!("{:08}", n % RANGE);
+            return Ok(digits.as_bytes().try_into()?);
+        }
+    }
+}
+
+fn installed_listener(state: &Path) -> Result<SocketAddr> {
+    let address = service::live_address(state)?
+        .context("no installed server is ready. Check 'synanc status' or use --print-only")?;
+    ensure!(
+        address == service::settings(state)?.listen,
+        "still serving on {address}. Check 'synanc status' before pairing"
+    );
+    Ok(address)
+}
+
+pub async fn run(
+    state: &Path,
+    foreground: Option<SocketAddr>,
+    credential: &str,
+    interactive: bool,
+) -> Result<()> {
+    let https = match foreground {
+        Some(address) => address,
+        None => installed_listener(state)?,
+    };
+    ensure!(https.port() != 0, "supply the actual HTTPS port");
+    let lock = open_private_file(&state.join("pairing.lock"))?;
+    lock.try_lock().context("another pairing session is open")?;
+    let listener = TcpListener::bind((https.ip(), 0))
+        .await
+        .context("opening pairing listener")?;
+    let address = listener.local_addr()?;
+    let code = short_code()?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut hangup = signal(SignalKind::hangup())?;
+
+    if address.ip().is_unspecified() {
+        eprintln!(
+            "For manual pairing, use the laptop's Wi-Fi address with port {}.",
+            address.port()
+        );
+    } else {
+        eprintln!("Pairing address: {address}");
+    }
+    let publisher = if interactive && https.is_ipv4() && !https.ip().is_loopback() {
+        discovery::advertise(https, address.port())
+    } else {
+        None
+    };
+    eprintln!("Enter this code on the reader within two minutes. Three attempts. Ctrl-C cancels.");
+    println!("{}", std::str::from_utf8(&code)?);
+    io::stdout().flush()?;
+
+    let outcome = tokio::select! {
+        result = serve(listener, &code, https.port(), credential) =>
+            result.map(|()| eprintln!("Pairing credentials sent.")),
+        _ = interrupt.recv() => Ok(()),
+        _ = terminate.recv() => Ok(()),
+        _ = hangup.recv() => Ok(()),
+    };
+    if let Some(mut publisher) = publisher {
+        let _ = publisher.kill().await;
+    }
+    outcome
+}
+
+async fn serve(listener: TcpListener, code: &[u8; 8], port: u16, credential: &str) -> Result<()> {
+    timeout(WINDOW, accept_reader(listener, code, port, credential))
+        .await
+        .context("pairing expired. Run 'synanc pairing' for a new code")?
+}
+
+async fn accept_reader(
+    listener: TcpListener,
+    code: &[u8; 8],
+    port: u16,
+    credential: &str,
+) -> Result<()> {
+    // Serialize attempts so parallel connections cannot race the limit or redeem the code twice.
+    let mut remaining = ATTEMPTS;
+    loop {
+        let (mut stream, _) = listener.accept().await?;
+        let mut greeting = [0; GREETING.len()];
+        let read = timeout(Duration::from_secs(3), stream.read_exact(&mut greeting)).await;
+        if !matches!(read, Ok(Ok(_))) || greeting != GREETING {
+            continue;
+        }
+        remaining -= 1;
+        let attempt = authorize(&mut stream, code, port, credential);
+        if let Ok(Ok(delivery)) = timeout(Duration::from_secs(10), attempt).await {
+            // The code is spent even if the reader disconnects during delivery.
+            drop(listener);
+            stream.write_all(&delivery).await?;
+            return Ok(());
+        }
+        if remaining == 0 {
+            bail!("pairing attempts exhausted. Run 'synanc pairing' for a new code");
+        }
+        eprintln!("Pairing attempt failed. Attempts remaining: {remaining}");
+    }
+}
+
+async fn authorize(
+    stream: &mut TcpStream,
+    code: &[u8; 8],
+    port: u16,
+    credential: &str,
+) -> Result<Vec<u8>> {
+    let challenge = Challenge::new(code)?;
+    stream.write_all(challenge.message()).await?;
+    let mut reply = [0; REPLY_LEN];
+    stream.read_exact(&mut reply).await?;
+    challenge.deliver(&reply, port, credential)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::time::Instant;
+
+    #[tokio::test(start_paused = true)]
+    async fn unused_session_expires_and_drops_the_listener() -> Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        let start = Instant::now();
+        let result = serve(listener, b"01234567", 8787, &"a".repeat(64)).await;
+        assert!(result.unwrap_err().to_string().contains("expired"));
+        assert_eq!(start.elapsed(), Duration::from_secs(120));
+        TcpListener::bind(address).await?;
+        Ok(())
+    }
+}

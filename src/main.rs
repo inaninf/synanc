@@ -1,5 +1,6 @@
 mod discovery;
 mod identity;
+mod pairing;
 mod service;
 
 use anyhow::{Context, Result, ensure};
@@ -78,14 +79,17 @@ enum Command {
     Uninstall,
     #[command(hide = true)]
     RunService { state: PathBuf },
-    /// Print the code and advertise the installed server until Ctrl-C in a terminal
+    /// Pair one reader with eight digits for up to two minutes
     Pairing {
-        /// Revoke the current code for every reader before printing the new one
+        /// Revoke every reader's current token before pairing
         #[arg(long)]
         rotate: bool,
-        /// Skip nearby discovery (automatic when output is redirected)
+        /// Print the permanent 64-character credential without opening a pairing session
         #[arg(long)]
         print_only: bool,
+        /// HTTPS listener of a foreground server, for example 192.168.1.10:8787
+        #[arg(long, conflicts_with = "print_only")]
+        listen: Option<SocketAddr>,
         /// Use the state of a foreground server with a custom state directory
         #[arg(long)]
         state_dir: Option<PathBuf>,
@@ -201,15 +205,19 @@ async fn main() -> Result<()> {
             Command::Pairing {
                 rotate,
                 print_only,
+                listen,
                 state_dir,
             } => {
-                let advertise = !print_only && state_dir.is_none() && io::stdout().is_terminal();
                 let state = state_dir.map_or_else(default_state_dir, Ok)?;
-                println!("{}", saved_pairing(&state, rotate)?);
-                if advertise && let Err(e) = discovery::advertise(&state) {
-                    eprintln!("Discovery unavailable ({e:#}). Enter the laptop address manually.");
+                let credential = saved_pairing(&state, rotate)?;
+                if rotate {
+                    eprintln!("Previous pairing revoked for all readers.");
                 }
-                Ok(())
+                if print_only {
+                    println!("{credential}");
+                    return Ok(());
+                }
+                pairing::run(&state, listen, &credential, io::stdout().is_terminal()).await
             }
             Command::RunService { state } => {
                 let config = service::settings(&state)?;

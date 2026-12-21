@@ -18,16 +18,20 @@ synanc pairing
 
 The first install reads every book once. It saves a private copy of the server and starts it
 at login using a macOS LaunchAgent or a Linux systemd user service. Wait for `synanc status`
-to say `Ready`. Keep the pairing code secret. It grants read access to the entire collection.
+to say `Ready`, then run `synanc pairing` to display eight digits.
 
-Leave `synanc pairing` open while you browse on the reader. Press Ctrl-C to stop advertising.
-The server keeps running. To print the code privately without advertising, use
-`synanc pairing --print-only`. Redirecting output also skips advertising.
+Leave the terminal open while you pair. The temporary listener closes after one successful
+exchange, three attempts, two minutes or Ctrl-C. The HTTPS server keeps running. If you run out
+of time, run `synanc pairing` again and browse again to find the new port.
+
+Only `synanc pairing --print-only` prints the permanent 64-character credential without opening
+a listener. Keep it secret. It grants read access to the entire collection. Redirecting
+`synanc pairing` now skips discovery but still opens a short-code session.
 
 Nearby discovery uses Bonjour on macOS and the optional `avahi-publish-service` command and
-Avahi daemon on Linux. It publishes a name, host and port on the local network. You can always
-enter the address manually. Discovery requires a running installed server with a non-loopback
-IPv4 listener.
+Avahi daemon on Linux. It publishes a name, host, HTTPS port and temporary pairing port on the
+local network. The pairing listener binds to the same IP as HTTPS. Browse requires a
+non-loopback IPv4 listener. You can also enter the address manually.
 
 The installed server listens on **all IPv4 interfaces** on port 8787, including when you change
 networks. Anyone who can reach the port can attempt a TLS handshake. To bind to one address,
@@ -43,7 +47,7 @@ synanc install
 synanc status
 ```
 
-This restarts the service with the same library, address, certificate, pairing code and hash cache.
+This restarts the service with the same library, address, certificate, reader token and hash cache.
 If activation fails, check the diagnostics from `synanc status` and retry `synanc install`.
 `synanc stop` stops the service until the next login or `synanc start`. `synanc uninstall`
 removes the login job, server copy and service settings. The CLI, books and private data remain.
@@ -52,8 +56,10 @@ The certificate, key, reader token and digest cache live in `~/Library/Applicati
 on macOS and `$XDG_STATE_HOME/synanc` on Linux (default `~/.local/state/synanc`). Keep this
 directory private and outside the library. Each state directory belongs to one source directory.
 
-For a foreground server, run `synanc "$HOME/Books" --listen 192.168.1.10:8787 --show-pairing`.
-Omitting `--listen` in this mode binds to `127.0.0.1:8787`. Use `--state-dir` for a second library.
+For a foreground server, run `synanc "$HOME/Books" --listen 192.168.1.10:8787`.
+Run `synanc pairing --listen 192.168.1.10:8787` in a second terminal with the same HTTPS
+address. The foreground server defaults to `127.0.0.1:8787`. Use the same `--state-dir` on
+both commands for a second library. The startup flag `--show-pairing` prints the long credential.
 
 ## Install and sync
 
@@ -92,12 +98,12 @@ If a reader is lost or the code is exposed, rotate the shared token on the lapto
 synanc pairing --rotate
 ```
 
-Enter the new code on every reader you still use. The running server rejects the old token on
+Pair each reader you still use with its own short session. Run `synanc pairing` without
+`--rotate` for each additional reader. The running server rejects the old token on
 the next request, even over an open connection. An authorized transfer can finish. Files on a
 lost reader remain there. Rotation keeps the certificate, library identity and cached hashes.
-Use `synanc pairing` to see the code again. Add `--state-dir` for a custom foreground server.
 Stop any older server that lacks live rotation support first. The foreground startup option
-`--rotate-pairing` still requires exclusive access to the state directory.
+`--rotate-pairing` prints the long credential and still requires exclusive access to the state directory.
 
 On a replacement reader, select an empty folder to download the library or choose the old
 folder on a surviving card to reuse matching files. A fresh installation cannot tell which
