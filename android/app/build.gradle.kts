@@ -84,6 +84,13 @@ android {
         versionName = "0.1"
     }
 
+    buildTypes {
+        create("probe") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".probe"
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

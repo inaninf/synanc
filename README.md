@@ -266,8 +266,7 @@ tests use an in-memory index for generated histories and Robolectric for the And
 index. The first run downloads an Android 14 test runtime. Tests interrupt transfers and index
 writes, including recovery of an interrupted move. They check both sides of SQLite commits
 and all 18 combinations of two rename targets (empty, matching or different) and an unrelated
-download succeeding or failing. Android permissions, cancellation when leaving the app and
-SQLite persistence on the reader still need an installed app.
+download succeeding or failing.
 
 The storage tests hide a destination during a write and exercise invalid paths. On Linux
 with Bubblewrap, a system JDK and unprivileged user namespaces, enable the extra volume
@@ -278,6 +277,46 @@ book, deferred deletion, reader notes and retry. No device or spare partition is
 ```sh
 SYNANC_STORAGE_TESTS=1 ./android/gradlew -p android testDebugUnitTest --tests '*.StorageFailureTest'
 ```
+
+### Rehearse a sync on Android
+
+Use a running ARM64 Android 11 or newer emulator, Python 3.9+ and `adb` on the laptop.
+Run these commands from the checkout with the emulator's serial.
+
+```sh
+cargo build --release --locked
+./android/gradlew -p android assembleProbe
+python3 tests/device_sync.py --emulator emulator-5554
+```
+
+The script installs a separate test package, `dev.synanc.reader.probe`. It refuses to
+replace an existing installation. It uses its own app-specific external storage and
+SQLite database, with no all-files permission. It runs a temporary loopback server and
+pairs through ADB reverse tunnels. Each phase opens a fresh process. The script removes
+its tunnels, package and test data on exit. If the device disconnects during cleanup,
+remove the test package before retrying. Leave the regular synanc app installed.
+
+The test adopts synthetic books, checks a warm sync and adds a 1 MiB book. It then adds,
+moves, replaces and deletes files in a batch. Finally it cancels a replacement after a
+partial download, checks that the old book and a pending deletion survived, retries and
+checks another warm sync. Each phase compares file names and contents, including reader
+notes, with the expected tree. The independent audit reads the test files again outside
+the reported timings. Add `--books 5000 --batch 1000` for a larger run.
+
+For a reader already connected over wireless ADB, substitute its IPv4 address and ADB
+port for the example below. Use `--removable` to require a mounted card. By default the
+test uses primary storage. To measure Wi-Fi without the ADB tunnel, add
+`--wifi-host 192.168.1.10` with the laptop's actual private LAN address. This exposes the
+temporary test server and pairing listener on that interface during the run.
+
+```sh
+python3 tests/device_sync.py --wireless 192.168.1.20:37123 --removable
+```
+
+This exercises the Android sync engine, CPace pairing, HTTPS and SQLite. The regular app's
+permission prompt, shared book folder, discovery and cancellation on leaving the screen
+need a separate check. Run `python3 -B tests/test_device_sync.py` to check device selection
+and cleanup without connecting to Android.
 
 ### Exercise more sync histories
 

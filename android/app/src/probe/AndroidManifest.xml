@@ -1,0 +1,12 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:node="remove" />
+
+    <application>
+        <activity android:name=".MainActivity" tools:node="remove" />
+    </application>
+
+    <instrumentation
+        android:name="dev.synanc.reader.SyncProbe"
+        android:targetPackage="${applicationId}" />
+</manifest>
