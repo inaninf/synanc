@@ -94,6 +94,25 @@ class IndexTest {
         }
     }
 
+    @Test fun aRevertedMoveOrRemovalCannotReplaceAReaderNoteAtTheSource() {
+        val original = mapOf("old" to "story")
+        for ((folder, next) in listOf("Move" to mapOf("new" to "story"), "Remove" to emptyMap())) {
+            sync(folder, original)
+            assertThrows(IOException::class.java) { sync(folder, next, wrap = ::stopAfterIntent) }
+            val root = volume.resolve(folder)
+            Files.move(root.resolve("old"), root.resolve("aside"))
+            root.resolve("old").toFile().writeText("reader note")
+            repeat(2) {
+                assertThrows(IllegalStateException::class.java) { sync(folder, original) }
+                assertEquals(mapOf("aside" to "story", "old" to "reader note"), readerFiles(root))
+            }
+            Files.move(root.resolve("old"), root.resolve("saved"))
+            assertEquals(Counts(downloaded = 1), sync(folder, original))
+            assertEquals(Counts(), sync(folder, original))
+            assertEquals(original + ("aside" to "story") + ("saved" to "reader note"), readerFiles(root))
+        }
+    }
+
     @Test fun interruptedRecoveryCannotClaimEitherReplacementBeforeStaging() {
         sync("Books", mapOf("old" to "story"))
         assertThrows(IOException::class.java) {

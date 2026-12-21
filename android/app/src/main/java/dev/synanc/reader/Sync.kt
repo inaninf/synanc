@@ -189,8 +189,8 @@ private fun requireVacant(target: Path) {
 
 // Keep the intent while a requested target holds someone else's file. Otherwise
 // the next sync could mistake the conflict for an ordinary first-sync copy.
-private fun Destination.requireVacantIfRequested(book: Book, paths: ManifestPaths) {
-    val requested = paths.files[paths.key(book.path)] ?: return
+private fun Destination.requireVacantIfRequested(path: String, paths: ManifestPaths) {
+    val requested = paths.files[paths.key(path)] ?: return
     requireVacant(resolveBook(requested))
 }
 
@@ -206,7 +206,7 @@ private fun Destination.publishMove(move: PendingMove, target: Path) {
 private fun Destination.recover(paths: ManifestPaths, verified: (Path, Book) -> Boolean): Book? {
     val change = records.pending ?: return null
     when (change) {
-        is PendingRemoval -> recoverRemoval(change.path, verified)
+        is PendingRemoval -> recoverRemoval(change.path, paths, verified)
         is PendingAddition -> {
             // Until the atomic rename consumes the partial file, the target isn't ours.
             if (attributes(partial) == null) return reconcilePublished(change.book, paths, verified)
@@ -217,16 +217,20 @@ private fun Destination.recover(paths: ManifestPaths, verified: (Path, Book) -> 
     return null
 }
 
-private fun Destination.recoverRemoval(name: String, verified: (Path, Book) -> Boolean) {
-    if (attributes(retired) != null) return finishRemoval(name)
-
-    // Either the rename never happened or the index already forgot this name.
-    val digest = records.entries()[name] ?: return
-    val path = resolveBook(name)
-    val attrs = attributes(path)
-    val intact = digest.isNotEmpty() && attrs?.isRegularFile == true &&
-        verified(path, Book(name, attrs.size(), digest))
-    if (!intact) records.forget(name)
+private fun Destination.recoverRemoval(
+    name: String,
+    paths: ManifestPaths,
+    verified: (Path, Book) -> Boolean,
+) {
+    val staged = attributes(retired) != null
+    val digest = if (staged) null else records.entries()[name]
+    if (!digest.isNullOrEmpty()) {
+        val path = resolveBook(name)
+        val attrs = attributes(path)
+        if (attrs?.isRegularFile == true && verified(path, Book(name, attrs.size(), digest))) return
+    }
+    requireVacantIfRequested(name, paths)
+    if (staged) finishRemoval(name) else records.forget(name)
 }
 
 private fun Destination.reconcilePublished(
@@ -236,7 +240,7 @@ private fun Destination.reconcilePublished(
     source: String? = null,
 ): Book? {
     val matches = verified(resolveBook(book.path), book)
-    if (!matches) requireVacantIfRequested(book, paths)
+    if (!matches) requireVacantIfRequested(book.path, paths)
     records.transaction {
         if (source != null) records.forget(source)
         if (matches) records.record(book) else records.forget(book.path)
@@ -267,25 +271,24 @@ private fun Destination.recoverMove(
     verified: (Path, Book) -> Boolean,
 ): Book? {
     val entries = records.entries()
-    if (move.direct) {
-        // Old direct renames recorded the target before forgetting the source.
-        // Without a target row, a matching copy alone cannot prove who put it there.
-        if (move.book.path in entries) return reconcilePublished(move.book, paths, verified, move.from)
-    } else {
-        if (attributes(moving) != null) {
-            check(verified(moving, move.book)) { "Staged book changed at $moving" }
-            val current = redirectStagedMove(move, paths)
-            publishMove(current, resolveBook(current.book.path, createParents = true))
-            records.pending = null
-            return current.book
-        }
-        // The new protocol forgets the source while the book is still in staging.
-        if (move.from !in entries) return reconcilePublished(move.book, paths, verified, move.from)
+    val staged = !move.direct && attributes(moving) != null
+    // Old direct moves recorded the target before forgetting the source.
+    // New moves forget the source while the book is still in staging.
+    val published = if (move.direct) move.book.path in entries else !staged && move.from !in entries
+    if (staged || published) requireVacantIfRequested(move.from, paths)
+    if (published) return reconcilePublished(move.book, paths, verified, move.from)
+    if (staged) {
+        check(verified(moving, move.book)) { "Staged book changed at $moving" }
+        val current = redirectStagedMove(move, paths)
+        publishMove(current, resolveBook(current.book.path, createParents = true))
+        records.pending = null
+        return current.book
     }
 
-    requireVacantIfRequested(move.book, paths)
+    requireVacantIfRequested(move.book.path, paths)
     val ambiguous = move.direct && attributes(resolveBook(move.book.path)) != null
     val intact = !ambiguous && move.from in entries && verified(resolveBook(move.from), move.book)
+    if (!intact) requireVacantIfRequested(move.from, paths)
     // Forgetting an unverified source without clearing the intent would make a
     // second recovery mistake an abandoned move for a published one.
     records.transaction {

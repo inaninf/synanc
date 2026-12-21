@@ -219,13 +219,14 @@ class RecoveryTest {
         var conflicts = 0
         var reshaped = 0
         var reused = 0
+        var reverted = 0
         for (seed in seeds) {
             val random = Random(seed)
             val stop = MoveStop.entries.random(random)
             val after = random.nextBoolean()
-            val target = listOf("new", "new/title", "Author/Series/next", null).random(random)
+            val target = listOf("new", "new/title", "Author/Series/next", null, "old").random(random)
             val edition = if (random.nextBoolean()) "copy" else "revised"
-            val conflict = target == "new" && random.nextBoolean()
+            val conflictingTarget = target == "new" && random.nextBoolean()
             val description = "SYNANC_TEST_SEED=$seed stop=$stop after=$after target=$target edition=$edition"
             trial(description) { card ->
                 card.interrupt(stop.write, after)
@@ -258,35 +259,43 @@ class RecoveryTest {
                     old.toFile().writeText(text)
                     preserved["old"] = text
                 }
-                if (stop == MoveStop.PUBLISHED && (conflict || target == "new/title")) {
+                if (stop == MoveStop.PUBLISHED && (conflictingTarget || target == "new/title")) {
                     Files.move(new, card.root.resolve("saved"))
                     preserved["saved"] = "copy"
                     available = false
                 }
-                if (conflict) {
+                if (conflictingTarget) {
                     new.toFile().writeText("reader note")
+                    preserved["new"] = "reader note"
+                }
+                if (target != null && target in preserved) {
+                    val path = card.root.resolve(target)
+                    val text = preserved.getValue(target)
                     repeat(2) {
                         assertThrows(IllegalStateException::class.java) {
                             card.open().synchronize(manifest(latest, ignored), false, {
                                 throw AssertionError("Downloaded before resolving the conflict")
                             }, {}, {})
                         }
-                        assertEquals("reader note", new.toFile().readText())
+                        assertEquals(text, path.toFile().readText())
                     }
-                    Files.move(new, card.root.resolve("notes"))
-                    preserved["notes"] = "reader note"
+                    Files.move(path, card.root.resolve("notes"))
+                    preserved.remove(target)
+                    preserved["notes"] = text
+                    conflicts++
                 }
 
                 if (target != null && (!available || edition != "copy")) downloads.add(target)
                 card.retry(latest, downloads, ignored, preserved)
                 card.retry(emptyMap(), emptyList(), emptySet(), preserved)
                 stops[stop] = (stops[stop] ?: 0) + 1
-                if (conflict) conflicts++
+                if (target == "old") reverted++
                 if (target == "new/title") reshaped++
                 if (target != null && available && edition == "copy") reused++
             }
         }
-        println("Checked move histories $seeds: $stops, conflicts=$conflicts, reshaped=$reshaped, reused=$reused")
+        println("Checked move histories $seeds: $stops, conflicts=$conflicts, " +
+            "reverted=$reverted, reshaped=$reshaped, reused=$reused")
     }
 
     @Test fun aStagedBookSurvivesAnUnavailableEditionInANewDirectory() {
@@ -329,6 +338,11 @@ class RecoveryTest {
                 trial("Reuse a removed name after forget=$after") { card ->
                     card.interrupt("forget gone", after)
                     card.root.resolve("gone").toFile().writeText(replacement)
+                    assertThrows(IllegalStateException::class.java) {
+                        card.open().synchronize(manifest(original), false,
+                            { throw AssertionError("Overwriting replacement") }, {}, {})
+                    }
+                    assertEquals(replacement, card.root.resolve("gone").toFile().readText())
                     val stopping = StopAtWrite(card.records, "clear removal", after)
                     assertThrows(Stopped::class.java) {
                         card.open(stopping).synchronize(manifest(emptyMap()), false,

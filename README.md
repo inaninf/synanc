@@ -159,9 +159,10 @@ target, even if a file there has the expected digest.
 During a rename or removal, the reader moves the book into staging before forgetting its old
 path. After an interruption it rechecks an unstaged source and gives up the old name if the
 book is missing or different. Once staged, the book can finish moving without touching a new
-file at the old name. If another file appears at a planned move target, sync stops. Retrying
-while the laptop still requests that path keeps the conflict intact. Move the other file
-somewhere safe on the reader, then sync again.
+file at the old name. If another file appears at a planned move target, sync stops. The same
+applies if the laptop restores the old path during recovery and a reader file has taken its
+place. Retrying while the laptop still requests that path keeps the conflict intact. Move
+the other file somewhere safe on the reader, then sync again.
 
 If the laptop now needs a directory where an interrupted move would have put a file,
 the reader keeps the staged copy available for the new layout. It can still move the
