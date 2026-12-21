@@ -28,8 +28,9 @@ class Device:
 
     def adb(self, *args, timeout=120, missing_ok=False):
         try:
-            result = subprocess.run(["adb", "-s", self.serial, *args], text=True,
-                                    capture_output=True, timeout=timeout)
+            result = subprocess.run(
+                ["adb", "-s", self.serial, *args], text=True, capture_output=True, timeout=timeout,
+            )
         except subprocess.TimeoutExpired:
             raise RuntimeError(f"adb {args[0]} timed out") from None
         if missing_ok and result.returncode == 1 and not result.stdout.strip() and not result.stderr.strip():
@@ -99,13 +100,15 @@ def running(command, log):
 
 
 def wait_for_port(process, log, prefix):
+    marker = prefix.encode("ascii")
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline and process.poll() is None:
-        for line in log.read_text().splitlines():
-            if line.startswith(prefix):
-                return int(line.removeprefix(prefix))
+        # The server can still be writing the port or a multibyte character.
+        for line in log.read_bytes().splitlines(keepends=True):
+            if line.startswith(marker) and line.endswith(b"\n"):
+                return int(line.removeprefix(marker))
         time.sleep(0.05)
-    raise RuntimeError(f"Could not start {log.stem}. {log.read_text().strip()}")
+    raise RuntimeError(f"Could not start {log.stem}. {log.read_text(errors='replace').strip()}")
 
 
 def book(i):
@@ -133,26 +136,32 @@ def tree_digest(root):
 def exercise(device, user, args, library, pairing, digits):
     storage = "removable" if args.removable else "primary"
 
-    def check(phase, *, downloaded=0, adopted=0, moved=0, removed=0, verified=0, received=0,
-              expected_tree=None, **extras):
+    def check(
+        phase, *, downloaded=0, adopted=0, moved=0, removed=0, verified=0, received=0, expected_tree=None,
+    ):
         print(f"{phase} ...", flush=True)
-        tree, result = device.sync(user, phase, storage, **extras)
+        setup = {}
+        if phase == "adopt":
+            setup = dict(books=args.books, address=pairing, digits=digits)
+        tree, result = device.sync(user, phase, storage, **setup)
         if tree != (expected_tree or tree_digest(library)):
             raise RuntimeError(f"{phase} changed the wrong files or bytes")
         if phase == "stop":
             received = result["received"]
             if not 0 < received < MIB:
                 raise RuntimeError("Cancellation did not interrupt a partial download")
-        expected = dict(downloaded=downloaded, adopted=adopted, moved=moved, removed=removed,
-                        verified=verified, received=received)
+        expected = dict(
+            downloaded=downloaded, adopted=adopted, moved=moved, removed=removed,
+            verified=verified, received=received,
+        )
         for key, value in expected.items():
             if result.get(key) != value:
                 raise RuntimeError(f"{phase} expected {key}={value}, got {result.get(key)}")
         print(f"  verified {verified} B, received {received} B")
-        print("  " + ", ".join(f"{key.lower()} {result[key]} ms" for key in
-                              ("MANIFEST", "VERIFY", "DOWNLOAD", "FILES", "INDEX")), flush=True)
+        steps = ("MANIFEST", "VERIFY", "DOWNLOAD", "FILES", "INDEX")
+        print("  " + ", ".join(f"{key.lower()} {result[key]} ms" for key in steps), flush=True)
 
-    check("adopt", adopted=args.books, verified=args.books * 1024, books=args.books, address=pairing, digits=digits)
+    check("adopt", adopted=args.books, verified=args.books * 1024)
     check("warm")
     write(library, SINGLE, b"x" * MIB)
     check("single", downloaded=1, received=MIB)
@@ -166,8 +175,10 @@ def exercise(device, user, args, library, pairing, digits):
         (library / book(i + 2 * count)).unlink()
         write(library, f"New Arrivals/Series {i // 10}/New {i}.epub", f"new {i}".encode().ljust(2048, b"."))
     # The reader verifies each move twice and checks same-size replacements before fetching them.
-    check("mixed", downloaded=2 * count, moved=count, removed=count,
-          verified=count * 3072, received=count * 3072)
+    check(
+        "mixed", downloaded=2 * count, moved=count, removed=count,
+        verified=count * 3072, received=count * 3072,
+    )
 
     before = tree_digest(library)
     write(library, SINGLE, b"y" * MIB)

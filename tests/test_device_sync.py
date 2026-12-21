@@ -5,18 +5,27 @@ import io
 import unittest
 from unittest.mock import Mock, call
 
-from device_sync import Device, PACKAGE, arguments
+from device_sync import Device, PACKAGE, arguments, wait_for_port
 
 
 class DeviceTest(unittest.TestCase):
     def test_reject_implicit_targets_usb_serials_and_wildcard_listeners(self):
-        for argv in ([], ["--emulator", "USB123"], ["--wireless", "USB123"],
-                     ["--wireless", "10.0.0.1:65536"], ["--emulator", "emulator-5554", "--wifi-host", "0.0.0.0"]):
+        for argv in (
+            [], ["--emulator", "USB123"], ["--wireless", "USB123"],
+            ["--wireless", "10.0.0.1:65536"], ["--emulator", "emulator-5554", "--wifi-host", "0.0.0.0"],
+        ):
             with self.subTest(argv=argv), self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
                 arguments(argv)
         args = arguments(["--wireless", "192.168.1.2:37200", "--removable", "--books", "5000", "--batch", "1000"])
         self.assertIsNone(args.wifi_host)
         self.assertTrue(args.removable)
+
+    def test_wait_for_complete_listener_address(self):
+        prefix = "Listening on https://127.0.0.1:"
+        process, log = Mock(), Mock()
+        process.poll.return_value = None
+        log.read_bytes.side_effect = [prefix.encode() + suffix for suffix in (b"", b"55", b"55555\n")]
+        self.assertEqual(55555, wait_for_port(process, log, prefix))
 
     def test_do_not_touch_existing_install_or_wrong_device(self):
         for responses in (["0"], ["1", "0", "package:/existing.apk"]):
