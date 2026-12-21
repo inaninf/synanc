@@ -62,6 +62,65 @@ class IndexTest {
         assertEquals(Counts(), sync("Books", files))
     }
 
+    private fun stopAfterIntent(index: Records) = object : Records by index {
+        override var pending: PendingChange?
+            get() = index.pending
+            set(value) {
+                index.pending = value
+                if (value != null) throw IOException("after intent")
+            }
+    }
+
+    private fun stopAfterInvalidation(index: Records) = object : Records by index {
+        override fun invalidate(path: String) {
+            index.invalidate(path)
+            throw IOException("before staging")
+        }
+    }
+
+    @Test fun aRevertedMoveOrRemovalCannotTrustAMissingSource() {
+        val original = mapOf("old" to "story")
+        for ((folder, next) in listOf("Move" to mapOf("new" to "story"), "Remove" to emptyMap())) {
+            sync(folder, original)
+            val failure = assertThrows(IOException::class.java) {
+                sync(folder, next, wrap = ::stopAfterIntent)
+            }
+            assertEquals("after intent", failure.message)
+            val root = volume.resolve(folder)
+            Files.move(root.resolve("old"), root.resolve("aside"))
+            assertEquals(Counts(downloaded = 1), sync(folder, original))
+            assertEquals(Counts(), sync(folder, original))
+            assertEquals(original + ("aside" to "story"), readerFiles(root))
+        }
+    }
+
+    @Test fun interruptedRecoveryCannotClaimEitherReplacementBeforeStaging() {
+        sync("Books", mapOf("old" to "story"))
+        assertThrows(IOException::class.java) {
+            sync("Books", mapOf("new" to "story"), wrap = ::stopAfterInvalidation)
+        }
+        val root = volume.resolve("Books")
+        Files.move(root.resolve("old"), root.resolve("aside"))
+        root.resolve("old").toFile().writeText("reader note")
+        root.resolve("new").toFile().writeText("story")
+        val expected = mapOf("aside" to "story", "old" to "reader note", "new" to "story")
+        assertThrows(IOException::class.java) {
+            sync("Books", emptyMap()) { index ->
+                object : Records by index {
+                    override fun forget(path: String) {
+                        index.forget(path)
+                        throw IOException("after forget")
+                    }
+                }
+            }
+        }
+        assertEquals(expected, readerFiles(root))
+        repeat(2) {
+            assertEquals(Counts(), sync("Books", emptyMap()))
+            assertEquals(expected, readerFiles(root))
+        }
+    }
+
     @Test fun retryNeverDeletesAReplacementAtAnAlreadyRemovedName() {
         for (replacement in listOf("reader only", "original")) {
             val folder = "Books-$replacement"
@@ -120,16 +179,23 @@ class IndexTest {
             readerFiles(root))
     }
 
-    @Test fun upgradeFromTheOriginalIndexRetainsTrustedBooks() = upgrade(1)
+    private enum class LegacyMove { NONE, INTENT, INVALIDATED, BOTH_NAMES, RECORDED }
 
-    @Test fun upgradeResumesAnInterruptedMoveAndProtectsReusedNames() = upgrade(2)
+    @Test fun upgradeFromTheOriginalIndexRetainsTrustedBooks() = upgrade(1, LegacyMove.NONE)
+
+    @Test fun upgradeResumesAnInterruptedMoveAndProtectsReusedNames() = upgrade(2, LegacyMove.INVALIDATED)
 
     @Test fun upgradePreservesBothCopiesWhenTheOldJournalCannotIdentifyTheOwner() =
-        upgrade(2, bothNames = true)
+        upgrade(2, LegacyMove.BOTH_NAMES)
 
-    @Test fun upgradeRecognizesDirectRenamesInTheCombinedJournal() = upgrade(3, bothNames = true)
+    @Test fun upgradeRecognizesDirectRenamesInTheCombinedJournal() = upgrade(3, LegacyMove.BOTH_NAMES)
 
-    private fun upgrade(version: Int, bothNames: Boolean = false) {
+    @Test fun upgradeCannotClaimAnUnpublishedTargetAfterItsSourceDisappears() =
+        upgrade(2, LegacyMove.INTENT)
+
+    @Test fun upgradeReusesTheRecordedTargetOfACompletedMove() = upgrade(2, LegacyMove.RECORDED)
+
+    private fun upgrade(version: Int, move: LegacyMove) {
         val context = RuntimeEnvironment.getApplication()
         val root = Files.createDirectory(volume.resolve("Books"))
         val stage = Files.createTempDirectory(root, ".synanc-")
@@ -144,10 +210,14 @@ class IndexTest {
             db.execSQL("INSERT INTO books VALUES (?, 'keep', ?)", arrayOf(key, target.sha256))
             if (version < 3) db.execSQL("INSERT INTO books VALUES (?, 'gone', '')", arrayOf(key))
             if (version >= 2) {
-                root.resolve("old").toFile().writeText("story")
-                if (bothNames) root.resolve("new").toFile().writeText("story")
-                db.execSQL("INSERT INTO books VALUES (?, 'old', '')", arrayOf(key))
+                if (move == LegacyMove.BOTH_NAMES || move == LegacyMove.INVALIDATED) {
+                    root.resolve("old").toFile().writeText("story")
+                }
+                if (move != LegacyMove.INVALIDATED) root.resolve("new").toFile().writeText("story")
+                val oldDigest = if (move == LegacyMove.INTENT) target.sha256 else ""
+                db.execSQL("INSERT INTO books VALUES (?, 'old', ?)", arrayOf(key, oldDigest))
                 val values = arrayOf(key, target.sha256)
+                if (move == LegacyMove.RECORDED) db.execSQL("INSERT INTO books VALUES (?, 'new', ?)", values)
                 if (version == 2) {
                     db.execSQL("CREATE TABLE moves (root TEXT PRIMARY KEY, source TEXT NOT NULL, " +
                         "target TEXT NOT NULL, size INTEGER NOT NULL, sha256 TEXT NOT NULL)")
@@ -161,11 +231,16 @@ class IndexTest {
             db.version = version
         }
         val books = mutableMapOf("keep" to "story")
-        val finishMove = version >= 2 && !bothNames
-        if (finishMove) books["new"] = "story"
+        val finishMove = move == LegacyMove.INVALIDATED || move == LegacyMove.RECORDED
+        if (move == LegacyMove.INVALIDATED) books["new"] = "story"
+        if (move == LegacyMove.RECORDED) books["third"] = "story"
         assertEquals(if (finishMove) Counts(moved = 1) else Counts(), sync("Books", books))
         assertEquals(Counts(), sync("Books", books))
-        val copies = if (bothNames) mapOf("old" to "story", "new" to "story") else emptyMap()
+        val copies = when (move) {
+            LegacyMove.BOTH_NAMES -> mapOf("old" to "story", "new" to "story")
+            LegacyMove.INTENT -> mapOf("new" to "story")
+            else -> emptyMap()
+        }
         assertEquals(books + copies + ("gone" to "reader only"), readerFiles(root))
     }
 

@@ -26,6 +26,8 @@ internal data class PendingRemoval(val path: String) : PendingChange
 internal interface Records {
     // One outstanding filesystem change per destination. Clear it before starting another.
     var pending: PendingChange?
+    // Commit related index writes together. Keep filesystem work outside this transaction.
+    fun transaction(update: () -> Unit)
     // An empty digest keeps the path managed but forces verification before reuse.
     fun entries(): Map<String, String>
     fun invalidate(path: String) // Only an existing row can be invalidated or restored.
@@ -189,61 +191,72 @@ private fun Destination.publishMove(move: PendingMove, target: Path) {
 }
 
 private fun Destination.recover(verified: (Path, Book) -> Boolean): Book? {
-    fun published(book: Book): Book? {
-        if (!verified(resolveBook(book.path), book)) {
-            // An earlier recovery may already have recorded the target before being interrupted.
-            records.forget(book.path)
-            return null
-        }
-        records.record(book)
-        return book
-    }
-    val recovered = when (val change = records.pending) {
-        null -> return null
-        is PendingRemoval -> {
-            // Only a successful rename could have put this file in staging. Never retry
-            // deletion against the original name, which might already have been reused.
-            if (attributes(retired) != null) finishRemoval(change.path)
-            null
-        }
+    val change = records.pending ?: return null
+    when (change) {
+        is PendingRemoval -> recoverRemoval(change.path, verified)
         is PendingAddition -> {
             // Until the atomic rename consumes the partial file, the target isn't ours.
-            if (attributes(partial) == null) published(change.book) else null
+            if (attributes(partial) == null) return reconcilePublished(change.book, verified)
         }
-        is PendingMove -> recoverMove(change, verified, ::published)
+        is PendingMove -> return recoverMove(change, verified)
     }
     records.pending = null
-    return recovered
+    return null
 }
 
-private fun Destination.recoverMove(
-    move: PendingMove,
+private fun Destination.recoverRemoval(name: String, verified: (Path, Book) -> Boolean) {
+    if (attributes(retired) != null) return finishRemoval(name)
+
+    // Either the rename never happened or the index already forgot this name.
+    val digest = records.entries()[name] ?: return
+    val path = resolveBook(name)
+    val attrs = attributes(path)
+    val intact = digest.isNotEmpty() && attrs?.isRegularFile == true &&
+        verified(path, Book(name, attrs.size(), digest))
+    if (!intact) records.forget(name)
+}
+
+private fun Destination.reconcilePublished(
+    book: Book,
     verified: (Path, Book) -> Boolean,
-    published: (Book) -> Book?,
+    source: String? = null,
 ): Book? {
-    if (!move.direct && attributes(moving) != null) {
-        check(verified(moving, move.book)) { "Staged book changed at $moving" }
-        publishMove(move, resolveBook(move.book.path, createParents = true))
-        return move.book
+    val matches = verified(resolveBook(book.path), book)
+    records.transaction {
+        if (source != null) records.forget(source)
+        if (matches) records.record(book) else records.forget(book.path)
+        records.pending = null
     }
+    return book.takeIf { matches }
+}
+
+private fun Destination.recoverMove(move: PendingMove, verified: (Path, Book) -> Boolean): Book? {
     val entries = records.entries()
-    if (move.book.path !in entries) {
-        // Before staging was introduced, either name could be a reader copy if
-        // both exist and the index has no record of publication. Keep both.
-        if (move.direct && attributes(resolveBook(move.from)) != null &&
-            attributes(resolveBook(move.book.path)) != null) {
-            records.forget(move.from)
-            return null
+    if (move.direct) {
+        // Old direct renames recorded the target before forgetting the source.
+        // Without a target row, a matching copy alone cannot prove who put it there.
+        if (move.book.path in entries) return reconcilePublished(move.book, verified, move.from)
+    } else {
+        if (attributes(moving) != null) {
+            check(verified(moving, move.book)) { "Staged book changed at $moving" }
+            publishMove(move, resolveBook(move.book.path, createParents = true))
+            records.pending = null
+            return move.book
         }
-        if (move.from in entries && verified(resolveBook(move.from), move.book)) {
-            records.restoreInvalidated(move.book.copy(path = move.from))
-            return null
-        }
-        if (!move.direct && move.from in entries) return null
+        // The new protocol forgets the source while the book is still in staging.
+        if (move.from !in entries) return reconcilePublished(move.book, verified, move.from)
     }
-    // Older versions could record the target before forgetting the source.
-    records.forget(move.from)
-    return published(move.book)
+
+    val ambiguous = move.direct && attributes(resolveBook(move.book.path)) != null
+    val intact = !ambiguous && move.from in entries && verified(resolveBook(move.from), move.book)
+    // Forgetting an unverified source without clearing the intent would make a
+    // second recovery mistake an abandoned move for a published one.
+    records.transaction {
+        if (intact) records.restoreInvalidated(move.book.copy(path = move.from))
+        else records.forget(move.from)
+        records.pending = null
+    }
+    return null
 }
 
 private fun Destination.finishRemoval(path: String) {
@@ -303,7 +316,10 @@ internal fun Destination.synchronize(
     }
 
     checkRunning()
-    val recovered = recover { path, book -> verified(path, book) }
+    val recovered = recover { path, book ->
+        val attrs = attributes(path)
+        attrs?.isRegularFile == true && verified(path, book, attrs)
+    }
     if (recovered != null && recovered in manifest.files) counts.adopted++
     val unmatched = records.entries().toMutableMap()
     val moveSources = HashMap<String, ArrayDeque<String>>()

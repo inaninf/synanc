@@ -115,6 +115,16 @@ internal class Index(context: Context) : SQLiteOpenHelper(context, "index.sqlite
             db.endTransaction()
         }
         val records = object : Records {
+            override fun transaction(update: () -> Unit) {
+                db.beginTransaction()
+                try {
+                    update()
+                    db.setTransactionSuccessful()
+                } finally {
+                    db.endTransaction()
+                }
+            }
+
             override var pending: PendingChange?
                 get() {
                     val sql = "SELECT source, target, size, sha256, direct_move FROM pending WHERE root = ?"

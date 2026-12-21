@@ -20,6 +20,20 @@ internal class MemoryRecords : Records {
             field = value
         }
     private val files = HashMap<String, String>()
+    override fun transaction(update: () -> Unit) {
+        val before = files.toMap()
+        val change = pending
+        try {
+            update()
+        } catch (error: Throwable) {
+            files.clear()
+            files.putAll(before)
+            pending = null
+            pending = change
+            throw error
+        }
+    }
+
     override fun entries(): Map<String, String> = files.toMap()
     override fun invalidate(path: String) { files.replace(path, "") }
     override fun restoreInvalidated(book: Book) { files.replace(book.path, "", book.sha256) }
