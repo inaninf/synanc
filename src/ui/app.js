@@ -50,7 +50,7 @@ async function api(action, options = {}) {
 function refreshButtons() {
     const busy = working || !server;
     byId("pair").disabled = busy || server.status !== "ready" || server.loopback;
-    byId("power").disabled = byId("revoke").disabled = busy;
+    byId("start").disabled = byId("stop").disabled = byId("revoke").disabled = busy;
     byId("cancel-pair").disabled = working;
     byId("scan").disabled = scanning || !server;
     byId("edit").disabled = busy || scanning;
@@ -72,7 +72,8 @@ function showStatus(data) {
     state.textContent = { ready: "Ready", waiting: "Not ready", outdated: "Restart needed" }[data.status];
     state.classList.toggle("ready", data.status === "ready");
     byId("address").textContent = data.live || data.listen;
-    byId("power").querySelector("span").textContent = data.live ? "Stop service" : "Start service";
+    // A startup scan can run for a long time before the service has a live listener.
+    byId("start").hidden = Boolean(data.live);
     const address = data.live || data.listen;
     const network = address.startsWith("0.0.0.0:") ? "All IPv4 interfaces" :
         address.startsWith("[::]:") ? "All IPv6 interfaces" : data.loopback ? "This laptop only" : "One address";
@@ -81,7 +82,7 @@ function showStatus(data) {
     if (data.status === "outdated") {
         detail = "An earlier installation is still running. Run synanc install to activate " + data.listen + ".";
     } else if (!data.live) {
-        detail = "Starting or stopped. If the service stays unavailable, check synanc status.";
+        detail = "Starting or stopped. You can stop the service even while it checks the library.";
     } else if (data.loopback) {
         detail = "Pairing over Wi-Fi needs a network address. This listener is local to the laptop.";
     }
@@ -351,10 +352,10 @@ pairing.oncancel = event => {
     event.preventDefault();
     act("cancel");
 };
-byId("power").onclick = () => {
-    if (!server.live) return act("start");
+byId("start").onclick = () => act("start");
+byId("stop").onclick = () => {
     confirmAction("stop", "Stop the reader service?",
-        "This interrupts active transfers. The service starts again at login or when you start it here.",
+        "This stops startup checks and active transfers. The service starts again at login or when you start it here.",
         "Stop service");
 };
 byId("revoke").onclick = () => confirmAction("revoke", "Revoke access for all readers?",

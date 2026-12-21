@@ -33,6 +33,8 @@ Both shortcuts use the installed copy, so update it before using them for the fi
 
 The dashboard shows the configured folder, file counts, size and reader service status.
 You can stop and start the service, pair a reader or revoke access for all readers.
+While the service is starting or stopped, the dashboard offers both **Start service** and
+**Stop service** so you can interrupt a long startup scan.
 Closing the dashboard leaves the service alone.
 
 Opening the dashboard or clicking **Rescan** compares the folder with a snapshot of the
@@ -233,7 +235,12 @@ file or directory somewhere safe on the reader, then sync again to install the n
 
 ## Test
 
-Run `cargo test --locked` for the server. From the repository root, run the following to test
+Run `cargo test --locked` for the server. To exercise the dashboard in Firefox on Linux,
+build the release binary and run `python3 tests/dashboard_browser.py` from the repository
+root. This requires Bubblewrap and Firefox or Firefox ESR. It uses an isolated network, a
+temporary browser profile, synthetic books and a stub service manager.
+
+From the repository root, run the following to test
 the Kotlin sync engine against the Rust server over loopback. No emulator is needed.
 
 ```sh

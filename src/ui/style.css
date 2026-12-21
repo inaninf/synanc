@@ -119,6 +119,8 @@ dl div { justify-content: space-between; align-items: baseline; }
 dd { font-size: 14px; font-weight: 520; text-align: right; }
 #address { font-family: ui-monospace, monospace; }
 .service .actions { border-top: 1px solid var(--line); padding-top: 18px; justify-content: space-between; }
+#start:not([hidden]) + #stop svg { display: none; }
+#start, #start:not([hidden]) + #stop { padding-inline: 9px; }
 .changes { margin-top: 22px; }
 #recovery { margin-bottom: 22px; border-color: #dfb468; }
 #recovery p, #backups { margin-block: 10px; }
@@ -199,7 +201,7 @@ textarea:focus { outline: 2px solid var(--green); }
     .stats strong { font-size: 26px; }
     .legend { display: grid; grid-template-columns: 1fr 1fr; }
     .service .actions { gap: 6px; }
-    #power { padding-inline: 9px; }
+    #stop { padding-inline: 9px; }
     .changes .row { gap: 6px; }
     #filters button { padding: 6px; gap: 5px; }
 }

@@ -1,0 +1,156 @@
+"""Exercise the embedded dashboard in a disposable Linux network and home directory."""
+
+import json
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import time
+
+
+def wait_for(condition, description, seconds=10):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        result = condition()
+        if result:
+            return result
+        time.sleep(0.05)
+    raise AssertionError(f"Timed out waiting for {description}")
+
+
+def connect():
+    try:
+        return socket.create_connection(("127.0.0.1", 2828), timeout=10)
+    except ConnectionRefusedError:
+        return None
+
+
+class Firefox:
+    """Use Firefox's built-in Marionette protocol within the isolated network."""
+
+    def __init__(self):
+        Path("profile").mkdir()
+        subprocess.Popen([
+            shutil.which("firefox-esr") or "firefox", "--headless", "--no-remote",
+            "--profile", "/work/profile", "--marionette", "about:blank",
+        ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.socket = wait_for(connect, "Firefox", seconds=20)
+        self.input = self.socket.makefile("rb")
+        self.sequence = 0
+        self.receive()
+        self.command("NewSession", capabilities={})
+
+    def receive(self):
+        length = bytearray()
+        while (byte := self.input.read(1)) != b":":
+            if not byte or len(length) > 9:
+                raise AssertionError("Missing Marionette response")
+            length.extend(byte)
+        return json.loads(self.input.read(int(length)))
+
+    def command(self, action, **arguments):
+        self.sequence += 1
+        data = json.dumps([0, self.sequence, "WebDriver:" + action, arguments]).encode()
+        self.socket.sendall(str(len(data)).encode() + b":" + data)
+        _, sequence, error, result = self.receive()
+        assert sequence == self.sequence
+        if error:
+            raise AssertionError(f"{action} failed: {error['error']}")
+        return result
+
+    def js(self, script):
+        script = "const el = id => document.getElementById(id);\n" + script
+        return self.command("ExecuteScript", script=script, args=[], newSandbox=False)["value"]
+
+    def wait(self, predicate):
+        wait_for(lambda: self.js("return " + predicate), predicate)
+
+    def click(self, button):
+        self.wait(f"el('{button}').getClientRects().length && !el('{button}').disabled")
+        self.js(f"el('{button}').click()")
+
+
+def check():
+    # The enclosing PID namespace tears down all children, including on assertion failure.
+    Path("bin").mkdir()
+    Path("run").mkdir(mode=0o700)
+    manager = Path("bin/systemctl")
+    manager.write_text('#!/bin/sh\necho "$@" >> /work/commands\n')
+    manager.chmod(0o700)
+    publisher = Path("bin/avahi-publish-service")
+    publisher.write_text("#!/bin/sh\nexec sleep 180\n")
+    publisher.chmod(0o700)
+    books = Path("Books")
+    books.mkdir()
+    (books / "Book.epub").write_bytes(b"book")
+    subprocess.run(["/synanc", "install", "Books"], check=True)
+    ui = subprocess.Popen(["/synanc", "ui", "--no-open"], stdout=subprocess.PIPE, text=True)
+    link = ui.stdout.readline().strip()
+    browser = Firefox()
+    browser.command("Navigate", url=link)
+    browser.wait("el('state').textContent === 'Not ready'")
+    browser.click("start")
+    browser.wait("el('notice').textContent.startsWith('Start requested')")
+    commands = Path("commands")
+    before = commands.read_text()
+    assert before.endswith("--user start synanc.service\n")
+    browser.click("stop")
+    browser.click("back")
+    assert commands.read_text() == before
+    browser.click("stop")
+    browser.click("proceed")
+    browser.wait("el('notice').textContent.startsWith('Stop requested')")
+    assert commands.read_text() == before + "--user stop synanc.service\n"
+
+    state = Path(".local/state/synanc").resolve()
+    subprocess.Popen([state / "server", "run-service", state])
+    browser.wait("el('state').textContent === 'Ready' && el('start').hidden")
+    browser.click("pair")
+    browser.wait("el('pairing').open")
+    browser.click("cancel-pair")
+    browser.wait("!el('pairing').open && el('notice').textContent.includes('No credentials')")
+    browser.click("pair")
+    browser.wait("el('pairing').open")
+
+    # A second tab has the same dashboard key but must never take over the code.
+    owner = browser.command("GetWindowHandle")["value"]
+    other = browser.command("NewWindow", type="tab")["handle"]
+    browser.command("SwitchToWindow", handle=other)
+    browser.command("Navigate", url=link)
+    browser.wait("el('state').textContent === 'Ready'")
+    assert not browser.js("return el('pairing').open")
+    browser.command("SwitchToWindow", handle=owner)
+    time.sleep(6)
+    assert browser.js("return el('pairing').open && el('digits').textContent.length === 9")
+    browser.command("CloseWindow")
+    browser.command("SwitchToWindow", handle=other)
+    time.sleep(6)
+    browser.click("pair")
+    browser.wait("el('pairing').open")
+    browser.click("cancel-pair")
+    browser.wait("!el('pairing').open")
+
+    browser.click("edit")
+    browser.wait("el('editor').open")
+    browser.js("el('rules').value = '*.epub'; el('rules').dispatchEvent(new Event('input'))")
+    browser.click("save")
+    browser.wait("!el('editor').open && el('files').textContent === '0'")
+    assert (books / ".synancignore").read_text() == "*.epub"
+    print("Firefox dashboard checks passed")
+
+
+if __name__ == "__main__":
+    # Run only the test entry point in the namespace. No host home, service bus or display.
+    subprocess.run([
+        "bwrap", "--die-with-parent", "--unshare-net", "--unshare-pid", "--new-session",
+        "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/run",
+        "--tmpfs", "/var", "--tmpfs", "/work", "--chdir", "/work",
+        "--ro-bind", "/usr", "/usr", "--ro-bind", "/etc", "/etc",
+        "--ro-bind", "/bin", "/bin", "--ro-bind", "/lib", "/lib",
+        "--ro-bind-try", "/lib64", "/lib64",
+        "--ro-bind", "target/release/synanc", "/synanc",
+        "--ro-bind", __file__, "/work/dashboard_browser.py",
+        "--clearenv", "--setenv", "HOME", "/work", "--setenv", "LANG", "C.UTF-8",
+        "--setenv", "PATH", "/work/bin:/usr/bin:/bin", "--setenv", "XDG_RUNTIME_DIR", "/work/run",
+        "/usr/bin/python3", "-c", "import dashboard_browser; dashboard_browser.check()",
+    ], check=True, timeout=90)
