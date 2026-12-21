@@ -26,17 +26,19 @@ function message(id, text = "") {
     byId(id).hidden = !text;
 }
 
-async function api(action, keepalive = false) {
+async function api(action, options = {}) {
     const response = await fetch("/api/" + action, {
         method: "POST",
-        headers: { Authorization: "Bearer " + key },
+        headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
         credentials: "omit",
         redirect: "error",
-        keepalive
+        ...options
     }).catch(() => {
         throw new Error("Lost contact with the dashboard. Open synanc again to reconnect.");
     });
     if ([401, 403].includes(response.status)) throw new Error("Open synanc again for a fresh link.");
+    if (response.status === 413) throw new Error("Edit files over 256 KiB in a text editor.");
+    if (response.status === 408) throw new Error("The request timed out. Try again.");
     const result = await response.json();
     if (!response.ok) throw new Error(result.error);
     return result;
@@ -48,6 +50,7 @@ function refreshButtons() {
     byId("power").disabled = byId("revoke").disabled = busy;
     byId("cancel-pair").disabled = working;
     byId("scan").disabled = scanning || !server;
+    byId("edit").disabled = busy || scanning;
     byId("scan").querySelector("span").textContent = scanning ? "Checking..." : "Rescan";
 }
 
@@ -247,6 +250,60 @@ function renderChanges() {
     byId("pager").querySelector("span").textContent = (offset + 1) + " - " + end + " of " + rows.length;
 }
 
+const editor = byId("editor");
+const rules = byId("rules");
+let original;
+let lineEnding;
+let revision;
+
+byId("edit").onclick = async () => {
+    message("rules-error");
+    message("notice");
+    message("error");
+    const library = server.library;
+    working = true;
+    refreshButtons();
+    try {
+        const file = await api("rules");
+        revision = file.revision;
+        lineEnding = file.text.includes("\r\n") ? "\r\n" : "\n";
+        rules.value = file.text;
+        original = rules.value;
+        byId("rules-path").textContent = library + "/.synancignore";
+        byId("save").disabled = true;
+        editor.showModal();
+    } catch (error) {
+        message("error", error.message);
+    } finally {
+        working = false;
+        refreshButtons();
+    }
+};
+rules.oninput = () => {
+    byId("save").disabled = rules.value === original;
+};
+byId("cancel-edit").onclick = () => editor.close();
+editor.oncancel = event => {
+    if (rules.readOnly) event.preventDefault();
+};
+editor.onclose = () => byId("edit").focus();
+byId("save").onclick = async () => {
+    message("rules-error");
+    byId("save").disabled = byId("cancel-edit").disabled = rules.readOnly = true;
+    try {
+        const text = rules.value.replaceAll("\n", lineEnding);
+        await api("save-rules", { body: JSON.stringify({ text, revision }) });
+        editor.close();
+        message("notice", "Ignore rules saved. The next sync will use them.");
+        scan();
+    } catch (error) {
+        message("rules-error", error.message);
+        rules.focus();
+    } finally {
+        byId("save").disabled = byId("cancel-edit").disabled = rules.readOnly = false;
+    }
+};
+
 byId("filters").onclick = event => {
     const button = event.target.closest("button");
     if (!button) return;
@@ -276,7 +333,7 @@ byId("back").onclick = () => byId("confirm").close();
 byId("help").onclick = () => byId("guide").showModal();
 byId("done").onclick = () => byId("guide").close();
 window.addEventListener("pagehide", () => {
-    if (pairing.open) api("cancel", true).catch(() => {});
+    if (pairing.open) api("cancel", { keepalive: true }).catch(() => {});
 });
 if (!key) {
     message("error", "This dashboard needs a private link. Open synanc again.");

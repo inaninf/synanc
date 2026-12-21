@@ -41,13 +41,16 @@ impl Dashboard {
         host: &str,
         origin: &str,
         key: &str,
+        body: &str,
     ) -> Result<String> {
         let mut socket = TcpStream::connect(self.address)?;
         socket.set_read_timeout(Some(Duration::from_secs(6)))?;
         write!(
             socket,
             "{method} {path} HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\n\
-             Authorization: Bearer {key}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+             Authorization: Bearer {key}\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
         )?;
         let mut response = String::new();
         socket.read_to_string(&mut response)?;
@@ -55,9 +58,20 @@ impl Dashboard {
     }
 
     fn action(&self, action: &str, status: u16) -> Result<Value> {
+        self.post(action, status, "")
+    }
+
+    fn post(&self, action: &str, status: u16, body: &str) -> Result<Value> {
         let host = self.address.to_string();
         let path = format!("/api/{action}");
-        let response = self.request("POST", &path, &host, &format!("http://{host}"), &self.key)?;
+        let response = self.request(
+            "POST",
+            &path,
+            &host,
+            &format!("http://{host}"),
+            &self.key,
+            body,
+        )?;
         ensure!(
             response.starts_with(&format!("HTTP/1.1 {status} ")),
             "unexpected status for {action}"
@@ -78,7 +92,7 @@ fn dashboard_requires_its_own_key_host_and_origin_before_any_action() -> Result<
     let reader = fixture.success(&["pairing", "--print-only"])?;
     let host = ui.address.to_string();
     let origin = format!("http://{host}");
-    let index = ui.request("GET", "/", &host, "", "")?;
+    let index = ui.request("GET", "/", &host, "", "", "")?;
     assert!(index.contains("frame-ancestors 'none'") && index.contains("no-referrer"));
     assert!(!index.contains(&ui.key) && !index.contains(reader.trim()));
     let mut ids = std::collections::HashSet::new();
@@ -87,7 +101,15 @@ fn dashboard_requires_its_own_key_host_and_origin_before_any_action() -> Result<
         assert!(ids.insert(id), "duplicate dashboard id {id}");
     }
     for action in [
-        "status", "scan", "pair", "cancel", "start", "stop", "revoke",
+        "status",
+        "scan",
+        "pair",
+        "cancel",
+        "start",
+        "stop",
+        "revoke",
+        "rules",
+        "save-rules",
     ] {
         let path = format!("/api/{action}");
         for (method, host, origin, key) in [
@@ -98,8 +120,12 @@ fn dashboard_requires_its_own_key_host_and_origin_before_any_action() -> Result<
             ("POST", &host, &origin, ""),
             ("POST", &host, &origin, reader.trim()),
         ] {
-            let response = ui.request(method, &path, host, origin, key)?;
-            assert!(response.starts_with("HTTP/1.1 4"));
+            let response = ui.request(method, &path, host, origin, key, "")?;
+            assert!(
+                response.starts_with("HTTP/1.1 401")
+                    || response.starts_with("HTTP/1.1 403")
+                    || (method == "GET" && response.starts_with("HTTP/1.1 404"))
+            );
         }
     }
     let untouched = fixture.success(&["pairing", "--print-only"])?;
@@ -170,5 +196,78 @@ fn preview_and_pair_against_an_installed_service() -> Result<()> {
     }
     assert_eq!(ui.action("revoke", 200)?, Value::Null);
     assert!(original != fixture.success(&["pairing", "--print-only"])?);
+    Ok(())
+}
+
+#[test]
+fn ignore_editor_protects_other_files_and_rejects_stale_changes() -> Result<()> {
+    use std::os::unix::fs::symlink;
+
+    let fixture = Fixture::new()?;
+    let library = "Reader's books & notes";
+    let root = fixture.root().join(library);
+    let file = root.join(".synancignore");
+    fixture.success(&["install", library])?;
+    let ui = Dashboard::open(&fixture)?;
+    let mut draft = ui.action("rules", 200)?;
+    assert_eq!(draft["text"], "");
+    assert!(!file.exists());
+
+    draft["text"] = json!("Book\n");
+    let data = draft.to_string();
+    let host = ui.address.to_string();
+    let origin = format!("http://{host}");
+    let rejected = ui.request("POST", "/api/save-rules", &host, "null", &ui.key, &data)?;
+    assert!(rejected.starts_with("HTTP/1.1 403"));
+    draft["path"] = json!("Book");
+    let invalid = ui.request(
+        "POST",
+        "/api/save-rules",
+        &host,
+        &origin,
+        &ui.key,
+        &draft.to_string(),
+    )?;
+    assert!(invalid.starts_with("HTTP/1.1 400"));
+    assert!(!file.exists());
+    ui.post("save-rules", 200, &data)?;
+    assert_eq!(fs::read_to_string(&file)?, "Book\n");
+    let preview = ui.action("scan", 200)?;
+    assert_eq!(preview["files"], 0);
+    assert_eq!(preview["missing"], json!([]));
+    ui.post("save-rules", 409, &data)?;
+
+    let mut current = ui.action("rules", 200)?;
+    current["text"] = json!("*.epub\n{broken\n");
+    let result = ui.post("save-rules", 409, &current.to_string())?;
+    assert!(result["error"].as_str().unwrap().contains("line 2"));
+    assert_eq!(fs::read_to_string(&file)?, "Book\n");
+    current["text"] = json!("x".repeat(256 * 1024 + 1));
+    ui.post("save-rules", 409, &current.to_string())?;
+    current["text"] = json!(".DS_Store\n");
+    fs::write(&file, "Mine\n")?;
+    ui.post("save-rules", 409, &current.to_string())?;
+    assert_eq!(fs::read_to_string(&file)?, "Mine\n");
+
+    // A malformed external edit can be repaired without first getting a successful scan.
+    fs::write(&file, "{broken\n")?;
+    ui.action("scan", 409)?;
+    let mut repair = ui.action("rules", 200)?;
+    repair["text"] = json!(".DS_Store\n");
+    ui.post("save-rules", 200, &repair.to_string())?;
+    assert_eq!(ui.action("scan", 200)?["files"], 1);
+
+    let draft = ui.action("rules", 200)?.to_string();
+    fs::remove_file(&file)?;
+    symlink(root.join("Book"), &file)?;
+    ui.action("rules", 409)?;
+    ui.post("save-rules", 409, &draft)?;
+    assert!(file.is_symlink());
+    assert_eq!(fs::read_to_string(root.join("Book"))?, "book");
+    fs::rename(&root, fixture.root().join("original"))?;
+    fs::create_dir(&root)?;
+    ui.action("rules", 409)?;
+    ui.post("save-rules", 409, &data)?;
+    assert!(!file.exists());
     Ok(())
 }

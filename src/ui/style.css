@@ -74,6 +74,8 @@ section, dialog {
 h2 { font-size: 19px; font-weight: 650; letter-spacing: -.4px; line-height: 1.35; overflow-wrap: anywhere; }
 h2 svg { color: var(--green); width: 22px; height: 22px; }
 .library h2 { font-size: 22px; }
+.library .row { flex-wrap: wrap; }
+.library .actions { gap: 6px; }
 #scan { flex: none; }
 .path, dd, .warning, #notice, code, #manual { overflow-wrap: anywhere; }
 .path { margin-top: 4px; }
@@ -139,6 +141,21 @@ dialog::backdrop { background: #0c24236b; }
 dialog p { margin-top: 16px; }
 dialog h2 { font-size: 24px; }
 dialog .actions { justify-content: flex-end; margin-top: 26px; }
+#editor { width: min(92%, 555px); }
+#editor label { display: block; margin: 18px 0 7px; font-weight: 600; }
+textarea {
+    display: block;
+    width: 100%;
+    padding: 12px;
+    resize: vertical;
+    min-height: 100px;
+    background: #fafbf9;
+    color: var(--ink);
+    border: 1px solid #9aaea6;
+    border-radius: 8px;
+    font: 15px/1.5 ui-monospace, monospace;
+}
+textarea:focus { outline: 2px solid var(--green); }
 #digits {
     margin-top: 18px;
     padding: 18px 4px;

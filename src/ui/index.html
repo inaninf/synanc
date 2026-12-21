@@ -64,8 +64,11 @@
                 <section class="library">
                     <div class="row">
                         <h2><svg aria-hidden="true"><use href="#folder"/></svg><span id="name"></span></h2>
-                        <button id="scan"><svg aria-hidden="true"><use href="#refresh"/></svg>
-                            <span>Rescan</span></button>
+                        <div class="actions">
+                            <button class="plain" id="edit">Ignore rules</button>
+                            <button id="scan"><svg aria-hidden="true"><use href="#refresh"/></svg>
+                                <span>Rescan</span></button>
+                        </div>
                     </div>
                     <p class="path" id="path"></p>
                     <div class="stats">
@@ -118,6 +121,22 @@
             </section>
         </div>
     </main>
+    <dialog id="editor" aria-labelledby="rules-title">
+        <h2 id="rules-title">Ignore rules</h2>
+        <p class="path" id="rules-path"></p>
+        <p>Enter one gitignore pattern per line. Use <code>.DS_Store</code> for Finder metadata
+            or <code>Drafts/</code> to skip folders named Drafts.</p>
+        <label for="rules">Patterns</label>
+        <textarea id="rules" rows="9" spellcheck="false" autocapitalize="off" autocomplete="off"
+            autocorrect="off" autofocus></textarea>
+        <p class="hint">Ignored files stay on the reader. Removing a rule can let the next sync
+            replace or remove a previously managed copy.</p>
+        <p class="warning" id="rules-error" role="alert" hidden></p>
+        <div class="actions">
+            <button id="cancel-edit">Cancel</button>
+            <button class="primary" id="save">Save rules</button>
+        </div>
+    </dialog>
     <dialog id="pairing" aria-labelledby="pair-title">
         <h2 id="pair-title">Pair a reader</h2>
         <p>On the same Wi-Fi, open synanc and tap <b>Browse</b>. Select this laptop, enter these digits

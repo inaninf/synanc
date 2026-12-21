@@ -108,7 +108,7 @@ pub fn readiness(state: &Path, configured: SocketAddr) -> Result<Readiness> {
     }
 }
 
-fn management_lock(state: &Path) -> Result<File> {
+pub fn management_lock(state: &Path) -> Result<File> {
     private_directory(state)?;
     let file = open_private_file(&state.join("install.lock"))?;
     file.try_lock()

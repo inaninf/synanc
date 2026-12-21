@@ -5,13 +5,22 @@ use serde_json::{Value, json};
 use std::path::Path;
 use synanc::Catalog;
 
-pub fn preview(state: &Path) -> Result<Value> {
-    let settings = service::settings(state)?;
-    let db = Connection::open_with_flags(
+fn database(state: &Path) -> Result<Connection> {
+    Ok(Connection::open_with_flags(
         state.join("synanc.sqlite3"),
         OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?;
-    let preview = Catalog::preview(&settings.library, &db).context("checking the library")?;
+    )?)
+}
+
+pub fn snapshot(state: &Path) -> Result<Catalog> {
+    let settings = service::settings(state)?;
+    Catalog::snapshot(&settings.library, &database(state)?)
+}
+
+pub fn preview(state: &Path) -> Result<Value> {
+    let settings = service::settings(state)?;
+    let preview =
+        Catalog::preview(&settings.library, &database(state)?).context("checking the library")?;
     let mut formats = [0usize; 4];
     let mut bytes = 0u64;
     for file in &preview.files {

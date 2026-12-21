@@ -1,5 +1,9 @@
+mod ignore_file;
+
+pub use ignore_file::IgnoreFile;
+
 use anyhow::{Context, Result, ensure};
-use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use ignore::gitignore::Gitignore;
 use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, Transaction, params};
 use rustix::fs::{Mode, OFlags, openat};
@@ -7,7 +11,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, Metadata};
-use std::io::{self, Read};
+use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use unicode_normalization::UnicodeNormalization;
@@ -60,19 +64,29 @@ pub struct Catalog {
 }
 
 impl Catalog {
-    /// Compare the current directory with cached content without updating the server's
-    /// index. A path with cached content can also be protected by an ignore rule.
-    pub fn preview(root: &Path, source: &Connection) -> Result<Preview> {
+    /// Verify the installed library binding using a private copy of its catalog.
+    pub fn snapshot(root: &Path, source: &Connection) -> Result<Self> {
         let mut snapshot = Connection::open_in_memory()?;
         let result = Backup::new(source, &mut snapshot)?.step(-1)?;
         ensure!(result == StepResult::Done, "catalog is busy, try again");
-        let mut cached = snapshot
+        // Catalog::open can initialize empty databases. Management needs an existing binding.
+        snapshot
+            .query_row("SELECT id FROM library WHERE slot = 1", [], |_| Ok(()))
+            .context("no installed library in the catalog")?;
+        Self::open(root, snapshot)
+    }
+
+    /// Compare the current directory with cached content without updating the server's
+    /// index. A path with cached content can also be protected by an ignore rule.
+    pub fn preview(root: &Path, source: &Connection) -> Result<Preview> {
+        let mut catalog = Self::snapshot(root, source)?;
+        let mut cached = catalog
+            .db
             .prepare("SELECT path, sha256 FROM digests WHERE stamp <> ''")?
             .query_map([], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })?
             .collect::<rusqlite::Result<HashMap<_, _>>>()?;
-        let mut catalog = Catalog::open(root, snapshot)?;
         let (manifest, _) = catalog.scan()?;
         let mut added = Vec::new();
         let mut changed = Vec::new();
@@ -148,7 +162,7 @@ impl Catalog {
     /// A failed scan leaves the previous digest cache and blob index in place.
     pub fn scan(&mut self) -> Result<(Manifest, ScanStats)> {
         check_root(&self.root, &self.directory)?;
-        let rules = load_ignore(&self.root, &self.directory)?;
+        let rules = self.load_ignore()?;
         let tx = self.db.transaction()?;
         let mut unseen = cached_digests(&tx)?;
         let mut manifest_paths = HashSet::new();
@@ -284,25 +298,6 @@ fn check_root(root: &Path, directory: &File) -> Result<()> {
         "library directory has moved or was unmounted"
     );
     Ok(())
-}
-
-fn load_ignore(root: &Path, directory: &File) -> Result<Gitignore> {
-    let name = Path::new(".synancignore");
-    match fs::symlink_metadata(root.join(name)) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Gitignore::empty()),
-        metadata => ensure!(metadata?.is_file(), ".synancignore must be a regular file"),
-    }
-    let mut text = String::new();
-    open_relative(directory, name)?
-        .read_to_string(&mut text)
-        .context("reading .synancignore")?;
-    let mut rules = GitignoreBuilder::new("");
-    for (i, line) in text.lines().enumerate() {
-        rules
-            .add_line(None, &line.nfc().collect::<String>())
-            .with_context(|| format!(".synancignore line {}", i + 1))?;
-    }
-    Ok(rules.build()?)
 }
 
 fn cached_digests(tx: &Transaction<'_>) -> Result<HashMap<String, CachedDigest>> {

@@ -6,8 +6,9 @@ use crate::{Body, default_state_dir, error, full};
 use anyhow::{Context, Result, anyhow};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use controls::Controls;
+use http_body_util::{BodyExt, Limited};
 use hyper::body::{Body as _, Incoming};
-use hyper::header::{AUTHORIZATION, HOST, ORIGIN};
+use hyper::header::{AUTHORIZATION, CONTENT_TYPE, HOST, ORIGIN};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
@@ -175,11 +176,32 @@ impl Dashboard {
         if !bool::from(auth.as_bytes().ct_eq(self.authorization.as_bytes())) {
             return error(StatusCode::UNAUTHORIZED);
         }
-        if req.body().size_hint().exact() != Some(0) {
-            return error(StatusCode::BAD_REQUEST);
-        }
         self.last_use.send_replace(Instant::now());
-        let (status, json) = match self.controls.action(path).await {
+        let result = if path == "/api/save-rules" {
+            if req
+                .headers()
+                .get(CONTENT_TYPE)
+                .is_none_or(|h| h != "application/json")
+            {
+                return error(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+            }
+            let body = Limited::new(req.into_body(), 2 * 1024 * 1024).collect();
+            let bytes = match tokio::time::timeout(Duration::from_secs(5), body).await {
+                Err(_) => return error(StatusCode::REQUEST_TIMEOUT),
+                Ok(Err(_)) => return error(StatusCode::PAYLOAD_TOO_LARGE),
+                Ok(Ok(body)) => body.to_bytes(),
+            };
+            let Ok(edit) = serde_json::from_slice(&bytes) else {
+                return error(StatusCode::BAD_REQUEST);
+            };
+            self.controls.save_rules(edit).await
+        } else {
+            if req.body().size_hint().exact() != Some(0) {
+                return error(StatusCode::BAD_REQUEST);
+            }
+            self.controls.action(path).await
+        };
+        let (status, json) = match result {
             Ok(value) => (StatusCode::OK, value),
             Err(err) => (
                 StatusCode::CONFLICT,

@@ -3,6 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use synanc::IgnoreFile;
 use tokio::sync::{Mutex, Semaphore, oneshot};
 use tokio::task::{JoinHandle, spawn_blocking};
 use tokio::time::Instant;
@@ -39,8 +40,25 @@ impl Controls {
         }
     }
 
+    pub async fn save_rules(&self, edit: IgnoreFile) -> Result<Value> {
+        let state = self.state.clone();
+        spawn_blocking(move || {
+            let _lock = service::management_lock(&state)?;
+            super::library::snapshot(&state)?.save_ignore_file(&state, &edit)?;
+            Ok(Value::Null)
+        })
+        .await?
+    }
+
     pub async fn action(&self, path: &str) -> Result<Value> {
         let state = self.state.clone();
+        if path == "/api/rules" {
+            return spawn_blocking(move || {
+                let file = super::library::snapshot(&state)?.ignore_file()?;
+                Ok(serde_json::to_value(file)?)
+            })
+            .await?;
+        }
         if path == "/api/scan" {
             let permit = self
                 .scan

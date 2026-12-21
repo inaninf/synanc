@@ -41,6 +41,18 @@ changed. A move can appear as a missing path and an addition. A server restart o
 request can refresh the cache independently of the dashboard. Only the reader knows which
 files it has installed. Tap **Sync** there to apply changes.
 
+Use **Ignore rules** to edit `.synancignore` in the library root. **Save rules** validates
+the patterns and refreshes the preview. The next sync leaves newly ignored copies in place.
+Removing a rule can let the reader replace or remove a previously managed file.
+If another editor changed the file, copy your draft and reopen the rules before retrying.
+Avoid simultaneous saves in other editors. If another save lands during the replacement,
+synanc reports the path where it kept the displaced version.
+
+The dashboard edits ordinary, writable UTF-8 files up to 256 KiB owned by your account.
+Use a text editor for larger or hard-linked files, or if the library is a separate mount
+and synanc cannot stage the replacement outside the library on the same filesystem.
+Replacing an existing file also requires a filesystem that supports atomic file exchange.
+
 Management runs on a separate, temporary HTTP port on `127.0.0.1`. Each launch uses a fresh
 key. The dashboard exits after two minutes without authenticated requests. If the browser
 doesn't open, run `synanc ui --no-open` and open the printed link on the same laptop.
@@ -160,9 +172,9 @@ the lost reader cannot be recovered from the laptop.
 ## What gets copied
 
 All regular files under the source directory are eligible, including hidden files. Symlinks are
-skipped. To exclude files, put a `.synancignore` file at the source root. It uses gitignore
-patterns and is excluded from the collection itself. This example excludes Finder and Syncthing
-metadata.
+skipped. To exclude files, use **Ignore rules** or put a `.synancignore` file at the source
+root. It uses gitignore patterns and is excluded from the collection itself. This example
+excludes Finder and Syncthing metadata.
 
 ```gitignore
 .DS_Store
