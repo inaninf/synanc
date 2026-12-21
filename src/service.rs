@@ -49,24 +49,31 @@ pub fn settings(state: &Path) -> Result<Settings> {
     Ok(config)
 }
 
-// The supervisor can report "running" while the first scan is still in progress.
-// Only the process with a bound listener and valid credentials holds this lock.
-pub fn mark_ready(state: &Path) -> Result<File> {
-    let file = open_private_file(&state.join("ready.lock"))?;
+// Settings can change before the supervisor replaces the running process.
+// Only trust this address while the server holds the lock.
+pub fn mark_ready(state: &Path, address: SocketAddr) -> Result<File> {
+    let mut file = open_private_file(&state.join("ready.lock"))?;
     file.try_lock()
         .context("another managed server is running")?;
+    file.set_len(0)?;
+    file.write_all(address.to_string().as_bytes())?;
     Ok(file)
 }
 
-pub fn ready(state: &Path) -> Result<bool> {
+pub fn live_address(state: &Path) -> Result<Option<SocketAddr>> {
     let file = match File::open(state.join("ready.lock")) {
         Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
     match file.try_lock_shared() {
-        Ok(()) => Ok(false),
-        Err(TryLockError::WouldBlock) => Ok(true),
+        Ok(()) => Ok(None),
+        Err(TryLockError::WouldBlock) => {
+            let address = io::read_to_string(file)?
+                .parse()
+                .context("reading live server address")?;
+            Ok(Some(address))
+        }
         Err(e) => Err(e.into()),
     }
 }
@@ -160,12 +167,16 @@ pub fn status() -> Result<()> {
     }
     let config = settings(&state)?;
     println!("Library: {}", config.library.display());
-    println!("Listen: {}", config.listen);
-    if ready(&state)? {
-        println!("Ready");
-    } else {
-        println!("Not ready (starting or stopped)");
-        Manager::new(&state)?.diagnostics(&state);
+    println!("Configured address: {}", config.listen);
+    match live_address(&state)? {
+        Some(address) if address == config.listen => println!("Ready"),
+        Some(address) => {
+            println!("Still serving on {address}. Rerun 'synanc install' to apply the change.");
+        }
+        None => {
+            println!("Not ready (starting or stopped)");
+            Manager::new(&state)?.diagnostics(&state);
+        }
     }
     Ok(())
 }

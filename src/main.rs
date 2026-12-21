@@ -284,7 +284,7 @@ async fn run_server(config: service::Settings, state: PathBuf, startup: Startup)
         Identity::load(&mut library.identity, &state, pairing)?
     };
     let _ready = match startup {
-        Startup::Managed => Some(service::mark_ready(&state)?),
+        Startup::Managed => Some(service::mark_ready(&state, address)?),
         _ => None,
     };
     eprintln!("Listening on https://{address}");

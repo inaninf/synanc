@@ -1,7 +1,8 @@
 use anyhow::{Result, ensure};
 use std::fs::{self, File, Permissions};
+use std::io::Write;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use tempfile::{TempDir, tempdir};
 
@@ -32,6 +33,14 @@ impl Fixture {
 
     fn root(&self) -> &Path {
         self.home.path()
+    }
+
+    fn state(&self) -> PathBuf {
+        if cfg!(target_os = "macos") {
+            self.root().join("Library/Application Support/synanc")
+        } else {
+            self.root().join(".local/state/synanc")
+        }
     }
 
     fn command(&self, args: &[&str]) -> Result<Output> {
@@ -67,11 +76,7 @@ impl Fixture {
 fn update_and_removal_preserve_pairing_and_catalog() -> Result<()> {
     let fixture = Fixture::new()?;
     let home = fixture.root();
-    let state = if cfg!(target_os = "macos") {
-        home.join("Library/Application Support/synanc")
-    } else {
-        home.join(".local/state/synanc")
-    };
+    let state = fixture.state();
     let unit = if cfg!(target_os = "macos") {
         home.join("Library/LaunchAgents/dev.synanc.server.plist")
     } else {
@@ -135,6 +140,29 @@ fn update_and_removal_preserve_pairing_and_catalog() -> Result<()> {
     assert!(fixture.success(&["pairing"])? == original);
     fixture.success(&args)?;
     assert!(fixture.success(&["pairing"])? == original);
+    Ok(())
+}
+
+#[test]
+fn failed_restart_cannot_hide_a_live_wildcard_listener() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.success(&["install", "Reader's books & notes"])?;
+    // Stand in for the running server without opening a port on the test machine.
+    let mut live = File::create(fixture.state().join("ready.lock"))?;
+    live.lock()?;
+    write!(live, "0.0.0.0:8787")?;
+    let before = fixture.success(&["status"])?;
+    assert!(before.contains("0.0.0.0:8787") && before.contains("Ready"));
+
+    fs::write(fixture.root().join("fail"), "")?;
+    let update = fixture.command(&["install", "--listen", "127.0.0.1:9876"])?;
+    assert!(!update.status.success());
+    let after = fixture.success(&["status"])?;
+    assert!(after.contains("127.0.0.1:9876"));
+    assert!(after.contains("Still serving on 0.0.0.0:8787"));
+    assert!(!after.contains("Ready"));
+    drop(live);
+    assert!(fixture.success(&["status"])?.contains("Not ready"));
     Ok(())
 }
 

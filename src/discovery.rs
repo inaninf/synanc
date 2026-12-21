@@ -57,11 +57,14 @@ fn publisher(listen: SocketAddr, hostname: Option<&str>) -> Command {
 }
 
 pub fn advertise(state: &Path) -> Result<()> {
-    if !service::ready(state)? {
+    let Some(listen) = service::live_address(state)? else {
         eprintln!("No installed server is ready. Use the laptop address for manual pairing.");
         return Ok(());
+    };
+    if listen != service::settings(state)?.listen {
+        eprintln!("The server is still on {listen}. Check 'synanc status' before advertising.");
+        return Ok(());
     }
-    let listen = service::settings(state)?.listen;
     if !listen.is_ipv4() || listen.ip().is_loopback() {
         eprintln!("Browsing needs a non-loopback IPv4 listener.");
         return Ok(());
