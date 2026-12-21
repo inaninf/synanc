@@ -145,22 +145,25 @@ fn rotation_lock(state: &Path) -> Result<File> {
     Ok(lock)
 }
 
-fn saved_pairing(state: &Path, rotate: bool) -> Result<String> {
+fn read_or_rotate_pairing(state: &Path, pairing: Pairing) -> Result<String> {
     let path = state.join("synanc.sqlite3");
     ensure!(
         path.try_exists()?,
         "no saved pairing in {}",
         state.display()
     );
-    if rotate {
-        let _lock = rotation_lock(state)?;
-        let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        let identity = Identity::load(&mut db, state, Pairing::Rotate)?;
-        eprintln!("Previous pairing revoked for all readers.");
-        Ok(identity.pairing_code)
-    } else {
-        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        Identity::saved_code(&db)
+    match pairing {
+        Pairing::Reuse => {
+            let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            Identity::saved_code(&db)
+        }
+        Pairing::Rotate => {
+            let _lock = rotation_lock(state)?;
+            let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+            let identity = Identity::load(&mut db, state, Pairing::Rotate)?;
+            eprintln!("Previous pairing revoked for all readers.");
+            Ok(identity.pairing_code)
+        }
     }
 }
 
@@ -217,11 +220,17 @@ async fn main() -> Result<()> {
                 state_dir,
             } => {
                 let state = state_dir.map_or_else(default_state_dir, Ok)?;
+                let pairing = if rotate {
+                    Pairing::Rotate
+                } else {
+                    Pairing::Reuse
+                };
                 if print_only {
-                    println!("{}", saved_pairing(&state, rotate)?);
+                    let credential = read_or_rotate_pairing(&state, pairing)?;
+                    println!("{credential}");
                     return Ok(());
                 }
-                pairing::run(&state, listen, rotate).await
+                pairing::run(&state, listen, pairing).await
             }
             Command::RunService { state } => {
                 let executable = service::Executable::running()?;

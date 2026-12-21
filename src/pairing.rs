@@ -1,5 +1,5 @@
 use crate::service::Readiness;
-use crate::{discovery, open_private_file, saved_pairing, service};
+use crate::{Pairing, discovery, open_private_file, read_or_rotate_pairing, service};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use std::io::{self, IsTerminal, Write};
 use std::net::SocketAddr;
@@ -39,7 +39,7 @@ fn installed_listener(state: &Path) -> Result<SocketAddr> {
     }
 }
 
-pub async fn run(state: &Path, foreground: Option<SocketAddr>, rotate: bool) -> Result<()> {
+pub async fn run(state: &Path, foreground: Option<SocketAddr>, pairing: Pairing) -> Result<()> {
     let https = match foreground {
         Some(address) => address,
         None => installed_listener(state)?,
@@ -57,7 +57,7 @@ pub async fn run(state: &Path, foreground: Option<SocketAddr>, rotate: bool) -> 
     let mut hangup = signal(SignalKind::hangup())?;
 
     // Reject a busy or unbindable session before revoking any working credentials.
-    let credential = saved_pairing(state, rotate)?;
+    let credential = read_or_rotate_pairing(state, pairing)?;
     if address.ip().is_unspecified() {
         eprintln!(
             "For manual pairing, use the laptop's Wi-Fi address with port {}.",
