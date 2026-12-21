@@ -127,8 +127,9 @@ private fun validatePaths(manifest: Manifest, stage: Path, key: (String) -> Stri
             val spelling = key(prefix)
             val prior = names.put(spelling, prefix)
             require(prior == null || prior == prefix) { "Paths differ only in case: $prior and $prefix" }
-            require(spelling !in ignored) { "Ignored path overlaps $prefix" }
             if (prefix == book.path) {
+                // Ignored names refer to former files. A visible directory can reuse a name.
+                require(spelling !in ignored) { "Ignored path overlaps $prefix" }
                 require(files.put(spelling, prefix) == null && spelling !in directories) { "Conflicting path: $prefix" }
             } else {
                 require(spelling !in files) { "File used as a directory: $prefix" }
@@ -309,12 +310,12 @@ internal fun Destination.synchronize(
     val entries = unmatched.iterator()
     for ((path, digest) in entries) {
         val name = key(path)
-        if (name in paths.files || name in paths.ignored) continue
+        if (name in paths.files) continue
         checkRunning()
         if (layoutChanged(path, name, paths)) {
             records.forget(path)
             entries.remove()
-        } else if (digest.isNotEmpty()) {
+        } else if (name !in paths.ignored && digest.isNotEmpty()) {
             moveSources.getOrPut(digest) { ArrayDeque() }.add(path)
         }
     }

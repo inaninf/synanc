@@ -485,6 +485,15 @@ class SyncTest {
         for (book in manifest.files) assertEquals("copy", root.resolve(book.path).toFile().readText())
     }
 
+    @Test fun aFileCannotBeBothVisibleAndIgnored() {
+        val item = book("Shelf/book.epub", "story".toByteArray())
+        val manifest = Manifest("lib", listOf(item), setOf(item.path))
+        assertThrows(IllegalArgumentException::class.java) {
+            destination.synchronize(manifest, false, { error("Unexpected download") }, {}, {})
+        }
+        assertFalse(Files.exists(root.resolve("Shelf")))
+    }
+
     @Test fun conflictingNamesFailBeforeAnyManagedRemoval() {
         val old = book("keep.epub", "old".toByteArray())
         root.resolve(old.path).toFile().writeText("old")

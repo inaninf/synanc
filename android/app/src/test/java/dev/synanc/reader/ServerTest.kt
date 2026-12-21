@@ -348,6 +348,42 @@ class ServerTest {
         }
     }
 
+    @Test(timeout = 30_000) fun ignoredFormerFileCanBeAVisibleDirectory() {
+        val library = temp.newFolder("source").toPath()
+        val shelf = library.resolve("Shelf")
+        shelf.toFile().writeText("previous")
+        Server(serverExecutable(), library, temp.newFolder("state").toPath()).use { server ->
+            val remote = server.remote()
+            fun reader(name: String): Destination {
+                val root = temp.newFolder(name).toPath()
+                return Destination(root, Files.createTempDirectory(root, ".synanc-"), MemoryRecords())
+            }
+            val existing = reader("existing")
+            existing.synchronize(remote.manifest(), false, remote::blob, {}, {})
+            Files.move(shelf, temp.root.toPath().resolve("previous"))
+            Files.createDirectory(shelf)
+            shelf.resolve("book.epub").toFile().writeText("story")
+            library.resolve(".synancignore").toFile().writeText("*\n!*/\n!*.epub\n")
+            val manifest = remote.manifest()
+            assertEquals(setOf("Shelf"), manifest.ignored)
+            assertEquals(listOf("Shelf/book.epub"), manifest.files.map { it.path })
+            assertThrows(IllegalArgumentException::class.java) {
+                existing.synchronize(manifest, false, remote::blob, {}, {})
+            }
+            assertEquals(mapOf("Shelf" to "previous"), readerFiles(existing.root))
+            val saved = temp.root.toPath().resolve("saved")
+            Files.move(existing.root.resolve("Shelf"), saved)
+            for (destination in listOf(existing, reader("fresh"))) {
+                val result = destination.synchronize(manifest, false, remote::blob, {}, {})
+                assertEquals(Counts(downloaded = 1), result)
+                assertEquals(mapOf("Shelf/book.epub" to "story"), readerFiles(destination.root))
+                assertEquals(Counts(), destination.synchronize(remote.manifest(), false,
+                    { error("Repeated download") }, {}, {}))
+            }
+            assertEquals("previous", saved.toFile().readText())
+        }
+    }
+
     @Test(timeout = 120_000) fun generatedHistoriesOverHttps() {
         val exe = serverExecutable()
         val seed = System.getenv("SYNANC_TEST_SEED")?.toInt()
