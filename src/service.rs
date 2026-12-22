@@ -1,4 +1,7 @@
 mod manager;
+mod versions;
+
+pub use versions::LiveVersions;
 
 use crate::identity::{Identity, Pairing};
 use crate::{default_state_dir, index_library, open_private_file, pairing};

@@ -17,7 +17,12 @@ import java.util.Locale
 import java.util.UUID
 
 internal data class Book(val path: String, val size: Long, val sha256: String)
-internal data class Manifest(val library: String, val files: List<Book>, val ignored: Set<String>)
+internal data class Manifest(
+    val library: String,
+    val files: List<Book>,
+    val ignored: Set<String>,
+    val serverVersion: String? = null,
+)
 
 internal sealed interface PendingChange
 internal data class PendingMove(val from: String, val book: Book, val direct: Boolean = false) : PendingChange

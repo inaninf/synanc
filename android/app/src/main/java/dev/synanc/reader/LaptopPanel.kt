@@ -135,7 +135,8 @@ internal class LaptopPanel(
                     status.text = result.exceptionOrNull()?.message ?: activity.getString(R.string.pair_failed)
                     code.selectAll()
                 } else {
-                    prefs.edit().putString("address", laptop.address).putString("pairing", laptop.credential).apply()
+                    prefs.edit().putString("address", laptop.address).putString("pairing", laptop.credential)
+                        .putString("lastServerVersion", attempt.serverVersion).apply()
                     show(Mode.Paired)
                     val allowed = Environment.isExternalStorageManager()
                     status.setText(if (allowed) R.string.paired else R.string.paired_permission)
@@ -153,6 +154,8 @@ internal class LaptopPanel(
         @Volatile private var cancelled = false
         @Volatile private var socket: Socket? = null
         @Volatile private var verification: Remote? = null
+        var serverVersion: String? = null
+            private set
 
         fun cancel() {
             cancelled = true
@@ -174,7 +177,7 @@ internal class LaptopPanel(
             }
             verification = remote
             check(!cancelled)
-            remote.manifest()
+            serverVersion = remote.manifest().serverVersion
             return laptop
         }
     }

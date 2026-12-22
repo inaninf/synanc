@@ -28,6 +28,12 @@ missing or invalid. A blob can disappear from the latest scan (404) or change on
 (409). A server or scan failure can return 503. A connection error, a pin failure or a
 missing blob says nothing about protocol compatibility.
 
+For an authenticated request to an unsupported `/vN/manifest`, the server returns
+HTTP 406 and advertises its supported protocol in `Synanc-Sync-Version: 1`. A reader
+that only supports an older protocol needs updating. If the laptop only supports an
+older protocol, update the laptop. Older servers can return 404 instead, which by
+itself does not establish a version mismatch.
+
 ## Manifest
 
 ```json
@@ -51,6 +57,11 @@ destination. Each file has a relative NFC path, a nonnegative byte count and a 6
 lowercase SHA-256 digest. Paths use slash separators. Reject empty, dot, dot-dot and NUL
 components, duplicate names, file/directory conflicts, collisions on the destination
 volume and names inside the reserved staging directory. Different paths can share bytes.
+
+On the manifest request the reader can send `Synanc-Reader-Version: 0.2.0`. The server
+can include a top-level `"server_version": "0.2.0"` in the JSON. These optional strings
+are for display only. Ignore missing or malformed release numbers. Neither release
+number participates in authentication or protocol selection.
 
 The server lists regular files except the root `.synancignore` and paths excluded by its
 rules. It does not follow symlinks. Empty directories have no representation. The reader

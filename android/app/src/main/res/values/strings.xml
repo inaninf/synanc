@@ -30,6 +30,8 @@
     <string name="folder">Book folder on this volume</string>
     <string name="recheck">Recheck previously synced files</string>
     <string name="show_timings">Show sync timings</string>
+    <string name="reader_version">Reader %1$s (build %2$d) &#183; Sync v%3$d</string>
+    <string name="last_server">Last server %1$s</string>
     <string name="time_manifest">Manifest %1$d ms</string>
     <string name="time_verify">Local checks %1$d ms (%2$s)</string>
     <string name="time_download">Download and staging %1$d ms (%2$s)</string>

@@ -11,7 +11,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit.SECONDS
 import javax.net.ssl.HttpsURLConnection
 
-private class StalledRequest(url: URL, val responseHeaders: Boolean) : HttpsURLConnection(url) {
+private open class StalledRequest(url: URL, val responseHeaders: Boolean) : HttpsURLConnection(url) {
     val started = CountDownLatch(1)
     val disconnected = CountDownLatch(1)
 
@@ -34,6 +34,45 @@ private class StalledRequest(url: URL, val responseHeaders: Boolean) : HttpsURLC
 }
 
 class RemoteTest {
+    private fun manifest(
+        version: String, status: Int = 200, advertised: String? = null, extra: String = "",
+    ): Manifest {
+        val json = """{"version":$version,"library":"${"0".repeat(32)}","files":[],"ignored":[]$extra}"""
+        return Remote("localhost", "a".repeat(64)) { url ->
+            object : StalledRequest(url, false) {
+                override fun getResponseCode(): Int {
+                    assertEquals(BuildConfig.VERSION_NAME, getRequestProperty("Synanc-Reader-Version"))
+                    return status
+                }
+                override fun getHeaderField(name: String) = if (name == "Synanc-Sync-Version") advertised else null
+                override fun getInputStream() = json.byteInputStream()
+            }
+        }.manifest()
+    }
+
+    @Test fun releaseInformationIsOptionalAndNeverControlsCompatibility() {
+        assertNull(manifest("1").serverVersion)
+        assertNull(manifest("1", extra = ""","server_version":false""").serverVersion)
+        val future = manifest("1", extra = ""","server_version":"17.5.6","new_field":true""")
+        assertEquals("17.5.6", future.serverVersion)
+    }
+
+    @Test fun incompatibleResponsesExplainWhichSideNeedsUpdating() {
+        val future = assertThrows(IllegalArgumentException::class.java) { manifest("2") }
+        assertTrue(future.message!!.startsWith("Update synanc on this reader"))
+        val unavailable = assertThrows(IOException::class.java) { manifest("1", 406, "2") }
+        assertEquals("${future.message} (HTTP 406)", unavailable.message)
+        assertTrue(compatibilityError(1, 2).startsWith("Update synanc on the laptop"))
+        for (invalid in listOf("null", "1.5", "\"1\"", "-1")) {
+            val failure = assertThrows(IllegalArgumentException::class.java) { manifest(invalid) }
+            assertTrue(failure.message!!.startsWith("Invalid sync protocol"))
+        }
+        for (status in listOf(401, 404, 503)) {
+            val failure = assertThrows(IOException::class.java) { manifest("1", status, "2") }
+            assertFalse(failure.message!!.contains("Update"))
+        }
+    }
+
     @Test fun cancellingManifestOrBlobReleasesTheWorker() {
         val worker = Executors.newSingleThreadExecutor()
         val url = URL("https://localhost")

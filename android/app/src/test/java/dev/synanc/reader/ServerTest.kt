@@ -53,13 +53,22 @@ private class Server(
     fun lastLogLine(): String = log.readLines().last()
     fun startupScan(): String = log.readLines().first { it.contains("files, hashed") }
 
-    fun statusWithoutToken(path: String): Int {
-        val trust = PinnedTrust(Base64.getUrlDecoder().decode(pairing).copyOf(32))
+    fun response(path: String, authenticated: Boolean = false): Pair<Int, String?> {
+        val key = Base64.getUrlDecoder().decode(pairing)
+        val trust = PinnedTrust(key.copyOf(32))
         val tls = SSLContext.getInstance("TLS").apply { init(null, arrayOf(trust), null) }
         val conn = URL(address + path).openConnection(Proxy.NO_PROXY) as HttpsURLConnection
         conn.sslSocketFactory = tls.socketFactory
         conn.setHostnameVerifier { _, session -> trust.matches(session.peerCertificates[0] as X509Certificate) }
-        return try { conn.responseCode } finally { conn.disconnect() }
+        if (authenticated) {
+            val token = Base64.getUrlEncoder().withoutPadding().encodeToString(key.copyOfRange(32, 48))
+            conn.setRequestProperty("Authorization", "Bearer $token")
+        }
+        return try {
+            conn.responseCode to conn.getHeaderField("Synanc-Sync-Version")
+        } finally {
+            conn.disconnect()
+        }
     }
 
     override fun close() {
@@ -403,6 +412,17 @@ class ServerTest {
         println("Checked HTTPS histories $seeds with $conflicts withdrawn books")
     }
 
+    @Test(timeout = 30_000) fun onlyAuthenticatedManifestRequestsGetProtocolAdvice() {
+        val library = temp.newFolder("source").toPath()
+        val state = temp.newFolder("state").toPath()
+        Server(serverExecutable(), library, state).use { server ->
+            assertNotNull(server.remote().manifest().serverVersion)
+            assertEquals(401 to null, server.response("/v2/manifest"))
+            assertEquals(406 to "1", server.response("/v2/manifest", authenticated = true))
+            assertEquals(404 to null, server.response("/v2/blobs/unknown", authenticated = true))
+        }
+    }
+
     @Test(timeout = 120_000) fun pairedReaderAdoptsThenPullsOneAdditionAfterServerRestart() {
         val exe = serverExecutable()
         val library = temp.newFolder("source").toPath()
@@ -412,8 +432,8 @@ class ServerTest {
         val destination = Destination(reader, stage, MemoryRecords())
         populate(library, reader)
         val code = Server(exe, library, state).use { server ->
-            assertEquals(401, server.statusWithoutToken("/v1/manifest"))
-            assertEquals(401, server.statusWithoutToken("/v1/blobs/unknown"))
+            assertEquals(401 to null, server.response("/v1/manifest"))
+            assertEquals(401 to null, server.response("/v1/blobs/unknown"))
             fun wrongByte(index: Int): String {
                 val key = Base64.getUrlDecoder().decode(server.pairing)
                 key[index] = key[index].inc()

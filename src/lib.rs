@@ -17,9 +17,12 @@ use std::path::{Component, Path, PathBuf};
 use unicode_normalization::UnicodeNormalization;
 use walkdir::WalkDir;
 
+pub const SYNC_PROTOCOL: u8 = 1;
+
 #[derive(Serialize)]
 pub struct Manifest {
     pub version: u8,
+    pub server_version: &'static str,
     pub library: String,
     pub files: Vec<Entry>,
     pub ignored: Vec<String>,
@@ -256,7 +259,8 @@ impl Catalog {
         self.by_digest = by_digest;
         files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
         let manifest = Manifest {
-            version: 1,
+            version: SYNC_PROTOCOL,
+            server_version: env!("CARGO_PKG_VERSION"),
             library: self.library.clone(),
             files,
             ignored,

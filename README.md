@@ -66,6 +66,13 @@ Keep that link private. It grants control of the service while the dashboard is 
 
 The server and reader can be updated independently. See the [sync protocol](PROTOCOL.md)
 for the compatibility rules and how the reader distinguishes ignored files from deletions.
+Different releases that speak the same protocol sync normally. If they cannot sync, the
+reader tells you which side to update. Keep the saved pairing and try again afterward.
+
+The reader shows its build and protocol at the bottom of the screen, along with the last
+server version it received. Open **Help** in the dashboard to see the running server,
+its protocol and the last reader build seen since startup. Earlier builds omit version
+details.
 
 From an updated checkout, replace the CLI and refresh the installed copy.
 

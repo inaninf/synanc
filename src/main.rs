@@ -114,6 +114,7 @@ type Body = UnsyncBoxBody<Bytes, io::Error>;
 struct Service {
     catalog: Mutex<Catalog>,
     identity: Mutex<Connection>,
+    versions: Option<service::LiveVersions>,
     _server_lock: File,
 }
 
@@ -331,7 +332,7 @@ async fn run_server(config: service::Settings, state: PathBuf, startup: Startup)
         };
         Identity::load(&mut library.identity, &state, pairing)?
     };
-    let _ready = match &startup {
+    let ready = match &startup {
         Startup::Managed(executable) => Some(service::mark_ready(&state, address, executable)?),
         _ => None,
     };
@@ -343,6 +344,9 @@ async fn run_server(config: service::Settings, state: PathBuf, startup: Startup)
     let service = Service {
         catalog: Mutex::new(library.catalog),
         identity: Mutex::new(library.identity),
+        versions: ready
+            .as_ref()
+            .and_then(|_| service::LiveVersions::start(&state)),
         _server_lock: library.lock,
     };
     serve(listener, identity.tls, service).await
@@ -430,7 +434,7 @@ async fn handle_request(
         if req.method() != Method::GET {
             return Ok(error(StatusCode::METHOD_NOT_ALLOWED));
         }
-        service.get(req.uri().path())
+        service.get(req.uri().path(), req.headers())
     });
     match response.await {
         Ok(Ok(response)) => return Ok(response),
@@ -441,18 +445,37 @@ async fn handle_request(
 }
 
 impl Service {
-    fn get(&self, path: &str) -> Result<Response<Body>> {
+    fn get(&self, path: &str, headers: &hyper::HeaderMap) -> Result<Response<Body>> {
         let mut catalog = self
             .catalog
             .lock()
             .map_err(|_| anyhow::anyhow!("catalog lock poisoned"))?;
         if path == "/v1/manifest" {
             let manifest = scan_library(&mut catalog)?;
+            if let Some(versions) = &self.versions {
+                let reader = headers
+                    .get("synanc-reader-version")
+                    .and_then(|value| value.to_str().ok());
+                versions.observe(reader);
+            }
             drop(catalog);
             let json = serde_json::to_vec(&manifest)?;
             return Ok(full(StatusCode::OK, json, "application/json"));
         }
 
+        if let Some(requested) = path
+            .strip_prefix("/v")
+            .and_then(|p| p.strip_suffix("/manifest"))
+            && !requested.is_empty()
+            && requested.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            let mut response = error(StatusCode::NOT_ACCEPTABLE);
+            response.headers_mut().insert(
+                "synanc-sync-version",
+                u16::from(synanc::SYNC_PROTOCOL).into(),
+            );
+            return Ok(response);
+        }
         let Some(digest) = path.strip_prefix("/v1/blobs/") else {
             return Ok(error(StatusCode::NOT_FOUND));
         };

@@ -131,5 +131,6 @@ fn status(state: &Path) -> Result<Value> {
         "listen": settings.listen,
         "live": live,
         "loopback": live.unwrap_or(settings.listen).ip().is_loopback(),
+        "versions": live.and_then(|_| service::LiveVersions::read(state)),
     }))
 }

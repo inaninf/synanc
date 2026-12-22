@@ -58,6 +58,13 @@ function refreshButtons() {
 }
 
 function showStatus(data) {
+    const versions = data.versions;
+    const info = byId("versions");
+    info.hidden = !versions;
+    if (versions) {
+        info.textContent = "Server " + versions.server + " \u00b7 Sync v" + versions.protocol +
+            (versions.reader ? " \u00b7 Last reader " + versions.reader : " \u00b7 Reader version unknown");
+    }
     const missing = data.status === "missing";
     const different = data.library !== server?.library;
     server = missing ? null : data;

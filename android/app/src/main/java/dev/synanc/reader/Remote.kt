@@ -20,6 +20,17 @@ import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.X509TrustManager
 import kotlin.concurrent.thread
 
+internal const val SYNC_PROTOCOL = 1
+private const val MANIFEST_PATH = "/v$SYNC_PROTOCOL/manifest"
+private val releaseNumber = Regex("[0-9]+(?:\\.[0-9]+)*")
+
+internal fun compatibilityError(laptop: Int?, reader: Int = SYNC_PROTOCOL): String = when {
+    laptop == null || laptop <= 0 || laptop == reader ->
+        "Invalid sync protocol response. Check the synanc server on the laptop."
+    laptop > reader -> "Update synanc on this reader. The laptop uses sync v$laptop and this reader uses v$reader."
+    else -> "Update synanc on the laptop. This reader uses sync v$reader and the laptop uses v$laptop."
+}
+
 internal class PinnedTrust(private val pin: ByteArray) : X509TrustManager {
     fun matches(cert: X509Certificate): Boolean =
         MessageDigest.isEqual(pin, MessageDigest.getInstance("SHA-256").digest(cert.encoded))
@@ -102,12 +113,14 @@ internal class Remote(address: String, code: String, private val connect: (URL) 
             conn.readTimeout = 120_000
             conn.setRequestProperty("Authorization", auth)
             conn.setRequestProperty("Accept-Encoding", "identity")
+            if (path == MANIFEST_PATH) conn.setRequestProperty("Synanc-Reader-Version", BuildConfig.VERSION_NAME)
             active = conn
             checkRunning()
             val status = conn.responseCode
             if (status != 200) {
                 val message = when (status) {
                     401 -> "Check the pairing code."
+                    406 -> compatibilityError(conn.getHeaderField("Synanc-Sync-Version")?.toIntOrNull())
                     409 -> "A book changed or became unavailable on the laptop. Sync again."
                     503 -> "Check the server output on the laptop."
                     else -> "The laptop could not complete the request."
@@ -136,8 +149,13 @@ internal class Remote(address: String, code: String, private val connect: (URL) 
     }
 
     fun manifest(timings: SyncTimings? = null): Manifest = timings.measure(Step.MANIFEST) {
-        val json = open("/v1/manifest").bufferedReader(Charsets.UTF_8).use { JSONObject(it.readText()) }
-        require(json.getInt("version") == 1) { "Unsupported laptop protocol version" }
+        val json = open(MANIFEST_PATH).bufferedReader(Charsets.UTF_8).use { JSONObject(it.readText()) }
+        // getInt coerces strings and truncates fractional numbers, including 1.5 to 1.
+        val version = json.opt("version") as? Int
+        require(version == SYNC_PROTOCOL) { compatibilityError(version) }
+        val serverVersion = (json.opt("server_version") as? String)?.takeIf {
+            it.length <= 32 && releaseNumber.matches(it)
+        }
         val library = json.getString("library")
         require(Regex("[0-9a-f]{32}").matches(library)) { "Invalid library identity" }
         val files = json.getJSONArray("files")
@@ -146,8 +164,8 @@ internal class Remote(address: String, code: String, private val connect: (URL) 
             Book(entry.getString("path"), entry.getLong("size"), entry.getString("sha256"))
         }
         val ignored = json.getJSONArray("ignored")
-        Manifest(library, books, (0 until ignored.length()).map { ignored.getString(it) }.toSet())
+        Manifest(library, books, (0 until ignored.length()).map { ignored.getString(it) }.toSet(), serverVersion)
     }
 
-    fun blob(book: Book): InputStream = open("/v1/blobs/${book.sha256}")
+    fun blob(book: Book): InputStream = open("/v$SYNC_PROTOCOL/blobs/${book.sha256}")
 }

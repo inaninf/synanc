@@ -79,7 +79,17 @@ class MainActivity : Activity() {
         showVolumes(selectedDirectory()?.toString())
     }
 
+    private fun showVersions() {
+        val reader = getString(
+            R.string.reader_version, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE, SYNC_PROTOCOL,
+        )
+        val server = prefs.getString("lastServerVersion", null)
+        findViewById<TextView>(R.id.versions).text =
+            if (server == null) reader else reader + "\n" + getString(R.string.last_server, server)
+    }
+
     private fun showSyncSettings(visible: Boolean) {
+        showVersions()
         findViewById<View>(R.id.book_settings).visibility = if (visible) View.VISIBLE else View.GONE
         status.hint = null
         if (visible) {
@@ -188,7 +198,8 @@ class MainActivity : Activity() {
                 val result = try {
                     val manifest = remote.manifest(timings)
                     remote.checkRunning()
-                    prefs.edit().putString("address", host).apply()
+                    prefs.edit().putString("address", host)
+                        .putString("lastServerVersion", manifest.serverVersion).apply()
                     val storage = selected.toPath().toRealPath()
                     var lastUpdate = 0L
                     val counts = Index(applicationContext).use { index ->
@@ -220,6 +231,7 @@ class MainActivity : Activity() {
                         setEditingEnabled(true)
                         sync.isEnabled = true
                         sync.setText(R.string.sync)
+                        showVersions()
                         status.text = if (timings == null) result else "$result\n\n${formatTimings(timings)}"
                     }
                 }
