@@ -15,7 +15,6 @@ from tools.adb import Device, is_wireless
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = "dev.synanc.reader"
-ALIAS = "synanc"
 RELEASE = ROOT / "android/app/build/outputs/apk/release"
 
 
@@ -36,7 +35,7 @@ def create_key(key):
     with tempfile.TemporaryDirectory(dir=key.parent) as work:
         new = Path(work) / "reader.p12"
         subprocess.run([
-            "keytool", "-genkeypair", "-storetype", "PKCS12", "-keystore", new, "-alias", ALIAS,
+            "keytool", "-genkeypair", "-storetype", "PKCS12", "-keystore", new, "-alias", "synanc",
             "-keyalg", "RSA", "-keysize", "3072", "-validity", "10000", "-dname", "CN=synanc",
         ], check=True)
         new.chmod(0o600)
@@ -52,8 +51,9 @@ def apksigner():
 
 
 def signer_digest(apk):
-    result = subprocess.run([apksigner(), "verify", "--print-certs", apk],
-                            check=True, text=True, stdout=subprocess.PIPE)
+    result = subprocess.run(
+        [apksigner(), "verify", "--print-certs", apk], check=True, text=True, stdout=subprocess.PIPE,
+    )
     digests = re.findall(r"^Signer #\d+ certificate SHA-256 digest: ([a-fA-F0-9]{64})$", result.stdout, re.M)
     if len(digests) != 1:
         raise RuntimeError("Expected a single APK signing certificate.")
@@ -76,7 +76,7 @@ def sign_release(directory, key, output):
     if element["outputFile"] != "app-release-unsigned.apk" or element["type"] != "SINGLE":
         raise RuntimeError("Expected a single unsigned release APK.")
     subprocess.run([
-        apksigner(), "sign", "--ks", key, "--ks-key-alias", ALIAS, "--v4-signing-enabled", "false",
+        apksigner(), "sign", "--ks", key, "--v4-signing-enabled", "false",
         "--out", output, directory / element["outputFile"],
     ], check=True)
     return Release(output, element["versionName"], element["versionCode"], signer_digest(output))
@@ -156,9 +156,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("signing-key", help="create the encrypted signing key once")
-    for action, help_text in (("apk", "build and sign a release APK"),
-                              ("install", "install the reader for the first time"),
-                              ("update", "update an existing reader in place")):
+    for action, help_text in (
+        ("apk", "build and sign a release APK"),
+        ("install", "install the reader for the first time"),
+        ("update", "update an existing reader in place"),
+    ):
         command = commands.add_parser(action, help=help_text)
         if action != "apk":
             command.add_argument("serial", help="wireless debugging IP:PORT or emulator-PORT")

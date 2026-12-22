@@ -38,6 +38,10 @@ test: build
 test-compat *flags:
     python3 -B tests/compatibility.py "$@"
 
+# Build both releases with one disposable signing key (optional --offline)
+test-signing *flags:
+    python3 -B tests/signing.py "$@"
+
 # Check the local dashboard in isolated Firefox on Linux
 test-dashboard: build
     python3 tests/dashboard_browser.py

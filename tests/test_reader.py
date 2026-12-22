@@ -82,8 +82,10 @@ class UpdateTest(unittest.TestCase):
             build.assert_not_called()
 
     def test_refuse_wrong_device_ambiguous_package_or_downgrade(self):
-        invalid = ["", self.probe, "unknown", self.old + "\n" + self.new,
-                   self.old.replace("abc=", "abc;"), self.old.replace("versionCode:1", "versionCode:3")]
+        invalid = [
+            "", self.probe, "unknown", self.old + "\n" + self.new,
+            self.old.replace("abc=", "abc;"), self.old.replace("versionCode:1", "versionCode:3"),
+        ]
         for response in invalid:
             with self.subTest(response=response), self.assertRaises(RuntimeError):
                 self.install(response)

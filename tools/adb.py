@@ -15,8 +15,10 @@ def is_wireless(serial):
         address = IPv4Address(host)
     except ValueError:
         return False
-    return (not address.is_unspecified and not address.is_multicast
-            and re.fullmatch(r"[0-9]{1,5}", port) is not None and 1 <= int(port) <= 65535)
+    return (
+        not address.is_unspecified and not address.is_multicast
+        and re.fullmatch(r"[0-9]{1,5}", port) is not None and 1 <= int(port) <= 65535
+    )
 
 
 class Device:

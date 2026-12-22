@@ -125,6 +125,13 @@ To change build machines, securely restore the same file on the new one. A new k
 cannot update an existing installation. This also applies to a debug APK signed with
 a different key. Uninstalling loses the reader index and saved pairing.
 
+If you already installed a test build with `assembleDebug`, keep its original debug
+keystore. To update that installation in place, set `SYNANC_SIGNING_KEY` to the
+absolute path of that single-key keystore for `just update-reader`. Use its original
+password. The signing tool accepts any single key alias. The updated app still uses
+the debug signing identity. Choose a private release key before the first install on
+a new reader.
+
 `just apk` prompts for the password and writes a verified `target/synanc-reader.apk`.
 Use `just apk --offline` with cached dependencies. The password goes directly to the
 Android signing tools. Keep it out of repository files, Gradle properties and shell history.
@@ -313,7 +320,13 @@ to use cached dependencies. In each upgrade order, it starts with both older bui
 updates one side, interrupts a sync after publication but before the index commit,
 then updates the other side and resumes. The tests reuse the original credential,
 library, Android SQLite database and destination. Both mixed pairs also exercise
-short-code pairing. No device is needed.
+short-code pairing. Before retry, the reader must reject an incompatible empty
+manifest without losing its pending addition or retiring managed files.
+
+`just test-signing` uses the Android build tools to sign both releases with the same
+disposable encrypted key and verify their signing certificates. It builds in temporary
+directories and leaves any personal key and release APK alone. Both checks accept
+`--offline` and run without a device.
 
 Run `cargo test --locked` for the server. To exercise the dashboard in Firefox on Linux,
 build the release binary and run `python3 tests/dashboard_browser.py` from the repository
