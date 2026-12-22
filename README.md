@@ -64,6 +64,9 @@ Keep that link private. It grants control of the service while the dashboard is 
 
 ### Updates and service controls
 
+The server and reader can be updated independently. See the [sync protocol](PROTOCOL.md)
+for the compatibility rules and how the reader distinguishes ignored files from deletions.
+
 From an updated checkout, replace the CLI and refresh the installed copy.
 
 ```sh
