@@ -9,9 +9,8 @@ import java.net.URL
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit.SECONDS
-import javax.net.ssl.HttpsURLConnection
 
-private open class StalledRequest(url: URL, val responseHeaders: Boolean) : HttpsURLConnection(url) {
+private class StalledRequest(url: URL, val responseHeaders: Boolean) : TestConnection(url) {
     val started = CountDownLatch(1)
     val disconnected = CountDownLatch(1)
 
@@ -26,11 +25,6 @@ private open class StalledRequest(url: URL, val responseHeaders: Boolean) : Http
         override fun read(): Int = stall()
     }
     override fun disconnect() = disconnected.countDown()
-    override fun connect() {}
-    override fun usingProxy() = false
-    override fun getLocalCertificates() = null
-    override fun getServerCertificates() = emptyArray<java.security.cert.Certificate>()
-    override fun getCipherSuite() = "TLS"
 }
 
 class RemoteTest {
@@ -38,16 +32,10 @@ class RemoteTest {
         version: String, status: Int = 200, advertised: String? = null, extra: String = "",
     ): Manifest {
         val json = """{"version":$version,"library":"${"0".repeat(32)}","files":[],"ignored":[]$extra}"""
-        return Remote("localhost", "a".repeat(64)) { url ->
-            object : StalledRequest(url, false) {
-                override fun getResponseCode(): Int {
-                    assertEquals(BuildConfig.VERSION_NAME, getRequestProperty("Synanc-Reader-Version"))
-                    return status
-                }
-                override fun getHeaderField(name: String) = if (name == "Synanc-Sync-Version") advertised else null
-                override fun getInputStream() = json.byteInputStream()
-            }
-        }.manifest()
+        val response = ManifestResponse(URL("https://localhost"), json, status, advertised)
+        val result = Remote("localhost", "a".repeat(64)) { response }.manifest()
+        assertEquals(BuildConfig.VERSION_NAME, response.getRequestProperty("Synanc-Reader-Version"))
+        return result
     }
 
     @Test fun releaseInformationIsOptionalAndNeverControlsCompatibility() {

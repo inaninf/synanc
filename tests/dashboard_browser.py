@@ -1,9 +1,13 @@
 """Exercise the embedded dashboard in a disposable Linux network and home directory."""
 
+import base64
+from hashlib import sha256
+from http.client import HTTPSConnection
 import json
 from pathlib import Path
 import shutil
 import socket
+import ssl
 import subprocess
 import time
 
@@ -70,6 +74,29 @@ class Firefox:
         self.js(f"el('{button}').click()")
 
 
+def request_manifest():
+    # Use the fixture's pairing to exercise the live service through to the Help dialog.
+    code = subprocess.check_output(["/synanc", "pairing", "--print-only"]).strip()
+    identity = base64.urlsafe_b64decode(code)
+    address = ("127.0.0.1", 8787)
+    cert = ssl.get_server_certificate(address)
+    if sha256(ssl.PEM_cert_to_DER_cert(cert)).digest() != identity[:32]:
+        raise AssertionError("Unexpected fixture certificate")
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.load_verify_locations(cadata=cert)
+    token = base64.urlsafe_b64encode(identity[32:]).rstrip(b"=").decode()
+    headers = {"Authorization": "Bearer " + token, "Synanc-Reader-Version": "4.7.2"}
+    connection = HTTPSConnection(*address, context=context, timeout=5)
+    try:
+        connection.request("GET", "/v1/manifest", headers=headers)
+        response = connection.getresponse()
+        assert response.status == 200
+        return json.load(response)["server_version"]
+    finally:
+        connection.close()
+
+
 def check():
     # The enclosing PID namespace tears down all children, including on assertion failure.
     Path("bin").mkdir()
@@ -107,6 +134,9 @@ def check():
     browser.wait("el('state').textContent === 'Ready' && el('start').hidden")
     browser.click("help")
     browser.wait("!el('versions').hidden && el('versions').textContent.includes('Sync v1')")
+    version = request_manifest()
+    browser.wait("el('versions').textContent.includes('Last reader 4.7.2')")
+    assert browser.js("return el('versions').textContent").startswith(f"Server {version} ")
     browser.click("done")
     browser.click("pair")
     browser.wait("el('pairing').open")

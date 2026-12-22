@@ -16,15 +16,19 @@ TESTS = Path("android/app/src/test/java/dev/synanc/reader")
 def extract_baseline(old):
     archive = subprocess.check_output(["git", "archive", "--format=tar", BASELINE], cwd=ROOT)
     subprocess.run(["tar", "-x", "-C", old], input=archive, check=True)
+
+
+def prepare_upgrade_test(old):
     # Expose the old process fixture to the new test. Leave all shipped code untouched.
     fixture = old / TESTS / "ServerTest.kt"
     fixture.write_text(fixture.read_text().replace("private class Server(", "internal class Server("))
-    shutil.copyfile(ROOT / TESTS / "UpgradeTest.kt", old / TESTS / "UpgradeTest.kt")
+    for name in ("UpgradeTest.kt", "TestConnection.kt"):
+        shutil.copyfile(ROOT / TESTS / name, old / TESTS / name)
 
 
 def build_server(source, target, options):
-    subprocess.run(["cargo", "build", "--locked", "--quiet", "--target-dir", target, *options],
-                   check=True, cwd=source)
+    command = ["cargo", "build", "--locked", "--quiet", "--target-dir", target, *options]
+    subprocess.run(command, check=True, cwd=source)
     return target / "debug/synanc"
 
 
@@ -32,8 +36,11 @@ def run_phase(reader, server, data, phase, options):
     cases = {"UpgradeTest": "resumePublishedAddition"}
     if phase == "interrupt":
         cases["ServerTest"] = "shortCodeDeliversCredentialsForPinnedHttpsOnce"
-    env = dict(os.environ, SYNANC_TEST_SERVER=str(server), SYNANC_UPGRADE_DIR=str(data),
-               SYNANC_UPGRADE_PHASE=phase)
+    (data / ".synanc-upgrade-test").write_text(phase.upper())
+    env = dict(
+        os.environ, SYNANC_TEST_SERVER=str(server),
+        SYNANC_UPGRADE_DIR=str(data), SYNANC_UPGRADE_PHASE=phase.upper(),
+    )
     # The old build does not know about the phase or the preserved files as task inputs.
     command = ["./android/gradlew", "-p", "android", "-q", *options, "testDebugUnitTest", "--rerun"]
     for suite, method in cases.items():
@@ -59,6 +66,7 @@ def main():
         old = work / "previous"
         old.mkdir()
         extract_baseline(old)
+        prepare_upgrade_test(old)
         current = build_server(ROOT, target, options)
         previous = build_server(old, target / "compat-server", options)
         for order, reader, server in [("server-first", old, current), ("reader-first", ROOT, previous)]:

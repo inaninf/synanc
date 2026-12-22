@@ -89,7 +89,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn show_only_the_live_servers_last_valid_reader_build() -> Result<()> {
+    fn show_the_latest_reader_observation_only_while_the_server_runs() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path();
         let live = LiveVersions::open(path)?;
