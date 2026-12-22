@@ -33,6 +33,11 @@ use tokio_util::io::ReaderStream;
 
 const MAX_CONNECTIONS: usize = 32;
 
+// A child can inherit other tests' sockets and locks until exec closes them.
+// Keep OpenSSL startup apart from tests that immediately reclaim a resource.
+#[cfg(test)]
+static TEST_DESCRIPTORS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[derive(Parser)]
 #[command(
     version,

@@ -215,6 +215,7 @@ mod tests {
 
     #[tokio::test]
     async fn cancellation_releases_the_listener_and_pairing_lock() -> Result<()> {
+        let _guard = crate::TEST_DESCRIPTORS.lock().await;
         let state = tempfile::tempdir()?;
         let session = session(state.path()).await?;
         let address = session.address;
@@ -229,6 +230,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn unused_session_expires_and_drops_the_listener() -> Result<()> {
+        let _guard = crate::TEST_DESCRIPTORS.lock().await;
         let state = tempfile::tempdir()?;
         let session = session(state.path()).await?;
         let address = session.address;

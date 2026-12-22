@@ -90,6 +90,7 @@ mod tests {
 
     #[test]
     fn show_the_latest_reader_observation_only_while_the_server_runs() -> Result<()> {
+        let _guard = crate::TEST_DESCRIPTORS.blocking_lock();
         let dir = tempfile::tempdir()?;
         let path = dir.path();
         let live = LiveVersions::open(path)?;

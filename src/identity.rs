@@ -151,6 +151,7 @@ mod tests {
 
     #[test]
     fn failed_tls_setup_rolls_back_the_token_change() -> Result<()> {
+        let _guard = crate::TEST_DESCRIPTORS.blocking_lock();
         let state = tempfile::tempdir()?;
         let mut db = Connection::open_in_memory()?;
         let original = Identity::load(&mut db, state.path(), Pairing::Reuse)?;
