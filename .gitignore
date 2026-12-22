@@ -6,3 +6,7 @@
 /android/local.properties
 /.idea/
 *.iml
+*.p12
+*.jks
+*.keystore
+__pycache__/

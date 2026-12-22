@@ -12,6 +12,14 @@ build:
 ui:
     synanc ui
 
+# Create the encrypted Android signing key once, on your chosen machine
+signing-key:
+    @python3 -B -m tools.reader signing-key
+
+# Sign and verify target/synanc-reader.apk (optional --offline)
+apk *flags:
+    @python3 -B -m tools.reader apk "$@"
+
 # Run Rust, Python and Android host tests against a real loopback server
 test: build
     cargo test --workspace --all-features --locked

@@ -104,17 +104,32 @@ both commands for a second library. The startup flag `--show-pairing` prints the
 The ARM64 APK uses JDK 17 or 21, Android SDK Platform 35, Build Tools 35.0.0, the Android NDK
 and Rust. Set `ANDROID_HOME` to the SDK directory and `ANDROID_NDK_HOME` to your unpacked NDK.
 The latter defaults to `$ANDROID_HOME/ndk/31.0.16996043` (r31 beta 1, used on ARM64 Linux).
-Gradle builds the native pairing library. From the checkout, with the reader connected to ADB,
-run the following commands.
+Gradle builds the native pairing library. For signed builds use Python 3.9+ and `just`.
+
+### Set up the signing key once
+
+On the machine where you want to build releases, run the following from the checkout.
 
 ```sh
 rustup target add aarch64-linux-android
-cd android
-./gradlew assembleDebug
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+just signing-key
 ```
 
-Build updates with the same Android signing key to keep the saved pairing and index.
+Enter a strong password at the `keytool` prompts. Back up the encrypted file
+`~/.config/synanc-signing/reader.p12` and store its password separately. This key
+signs app updates. It is independent of the laptop's TLS certificate and reader pairing.
+For a different location, set `SYNANC_SIGNING_KEY` to an absolute path outside the
+checkout before setup and each build. Keep it outside the synced book directory.
+
+To change build machines, securely restore the same file on the new one. A new key
+cannot update an existing installation. This also applies to a debug APK signed with
+a different key. Uninstalling loses the reader index and saved pairing.
+
+`just apk` prompts for the password and writes a verified `target/synanc-reader.apk`.
+Use `just apk --offline` with cached dependencies. The password goes directly to the
+Android signing tools. Keep it out of repository files, Gradle properties and shell history.
+For each new reader release, increase `versionCode` and set `versionName` in
+`android/app/build.gradle.kts`. A server-only release needs no reader change.
 
 ## Pair and sync
 
