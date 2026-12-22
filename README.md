@@ -131,6 +131,38 @@ Android signing tools. Keep it out of repository files, Gradle properties and sh
 For each new reader release, increase `versionCode` and set `versionName` in
 `android/app/build.gradle.kts`. A server-only release needs no reader change.
 
+### Install or update over Wi-Fi
+
+Install Android SDK Platform Tools and put `adb` on your path. On a trusted network,
+enable **Wireless debugging** in Android's developer options. This is separate from
+pairing the synanc app with your library.
+
+1. On first use, select **Pair device with pairing code**. Run
+   `adb pair 192.168.1.20:41317` with the address and port from that dialog.
+   Enter Android's code at the prompt.
+2. Return to the main **Wireless debugging** screen. Use its **IP address & port**
+   in the command below. This second port can change each time you enable debugging.
+
+```sh
+just install-reader 192.168.1.20:37123
+```
+
+For subsequent releases, finish any sync, enable wireless debugging and run the update
+command with the current address. There is no need to run `just apk` first.
+
+```sh
+just update-reader 192.168.1.20:37123
+```
+
+Both commands connect to that address, check the current Android user, build, sign
+and verify the installed APK. Turn off wireless debugging when done. For testing, an
+explicit running emulator serial such as `emulator-5554` also works.
+
+The update checks the installed synanc APK's signature and build number before
+replacing it in place. It keeps the pairing and index. A different signer, a downgrade
+or a changed APK with the same build number stops the update. If the connection drops,
+reconnect and retry. An identical installed APK needs no further action.
+
 ## Pair and sync
 
 1. Connect the laptop and reader to the same Wi-Fi. Click **Pair reader** in the dashboard
@@ -320,12 +352,10 @@ SYNANC_STORAGE_TESTS=1 ./android/gradlew -p android testDebugUnitTest --tests '*
 ### Rehearse a sync on Android
 
 Use a running ARM64 Android 11 or newer emulator, Python 3.9+ and `adb` on the laptop.
-Run these commands from the checkout with the emulator's serial.
+Run this command from the checkout with the emulator's serial.
 
 ```sh
-cargo build --release --locked
-./android/gradlew -p android assembleProbe
-python3 tests/device_sync.py --emulator emulator-5554
+just test-device --emulator emulator-5554
 ```
 
 The script installs a separate test package, `dev.synanc.reader.probe`. It refuses to
@@ -349,7 +379,7 @@ test uses primary storage. To measure Wi-Fi without the ADB tunnel, add
 temporary test server and pairing listener on that interface during the run.
 
 ```sh
-python3 tests/device_sync.py --wireless 192.168.1.20:37123 --removable
+just test-device --wireless 192.168.1.20:37123 --removable
 ```
 
 This exercises the Android sync engine, CPace pairing, HTTPS and SQLite. The regular app's

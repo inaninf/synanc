@@ -2,6 +2,7 @@
 
 import argparse
 from dataclasses import dataclass
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,8 @@ import re
 import subprocess
 import sys
 import tempfile
+
+from tools.adb import Device, is_wireless
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = "dev.synanc.reader"
@@ -90,23 +93,98 @@ def build_release(work, offline):
     return sign_release(RELEASE, key, work / "synanc-reader.apk")
 
 
+def installed_reader(device, user):
+    output = device.adb("shell", "pm", "list", "packages", "-f", "--show-versioncode", "--user", user, PACKAGE)
+    # Android filters by substring, so the separate probe can appear here too.
+    installed = None
+    for line in output.splitlines():
+        match = re.fullmatch(r"package:(/[a-zA-Z0-9._~/+=-]+)=([\w.]+) versionCode:([0-9]+)", line)
+        if not match:
+            raise RuntimeError("Unexpected Android package listing. Cannot verify the installed reader.")
+        path, name, code = match.groups()
+        if name == PACKAGE:
+            if installed or not path.endswith("/base.apk"):
+                raise RuntimeError("Cannot identify a unique installed reader APK.")
+            installed = (path, int(code))
+    return installed
+
+
+def check_target(device, user, update):
+    installed = installed_reader(device, user)
+    if update and installed is None:
+        raise RuntimeError("No reader installed for this user. Use 'just install-reader' for a first install.")
+    if not update and installed is not None:
+        raise RuntimeError("Reader already installed. Use 'just update-reader' to update it in place.")
+    return installed
+
+
+def install_release(device, release, update, user):
+    # Signing may have left a password prompt open for some time.
+    if device.current_user() != user:
+        raise RuntimeError("The active Android user changed during the build. Check the reader and retry.")
+    installed = check_target(device, user, update)
+    digest = sha256(release.apk.read_bytes()).hexdigest()
+    if installed:
+        path, code = installed
+        if code > release.code:
+            raise RuntimeError(f"Refusing to downgrade reader build {code} to {release.code}.")
+        with tempfile.TemporaryDirectory() as work:
+            previous = Path(work) / "installed.apk"
+            device.adb("pull", path, str(previous))
+            if signer_digest(previous) != release.signer:
+                raise RuntimeError("Different signing key. Restore the original key and keep the app installed.")
+            if code == release.code:
+                if sha256(previous.read_bytes()).hexdigest() == digest:
+                    print(f"Reader build {code} is already installed.")
+                    return
+                raise RuntimeError(f"Build {code} is installed with different contents. Increase versionCode.")
+
+    # Android enforces the signature and downgrade checks again during replacement.
+    result = device.adb("install", "-r" if update else "-R", "--user", user, str(release.apk))
+    if "Success" not in result.splitlines():
+        raise RuntimeError(f"Reader installation failed. {result}")
+    after = installed_reader(device, user)
+    if not after or after[1] != release.code:
+        raise RuntimeError("Android reported success but the installed reader version could not be verified.")
+    checksum = device.adb("shell", "sha256sum", after[0]).split()
+    if not checksum or checksum[0] != digest:
+        raise RuntimeError("The installed APK does not match the signed release. Check the reader before syncing.")
+    print(f"Verified reader {release.version} (build {release.code}) on {device.serial}.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("signing-key", help="create the encrypted signing key once")
-    apk = commands.add_parser("apk", help="build and sign a release APK")
-    apk.add_argument("--offline", action="store_true", help="use cached dependencies")
+    for action, help_text in (("apk", "build and sign a release APK"),
+                              ("install", "install the reader for the first time"),
+                              ("update", "update an existing reader in place")):
+        command = commands.add_parser(action, help=help_text)
+        if action != "apk":
+            command.add_argument("serial", help="wireless debugging IP:PORT or emulator-PORT")
+        command.add_argument("--offline", action="store_true", help="use cached dependencies")
     args = parser.parse_args()
     if args.action == "signing-key":
         create_key(signing_key())
         return
+
+    update = args.action == "update"
+    if args.action != "apk":
+        device = Device(args.serial)
+        if is_wireless(device.serial):
+            device.adb("connect", device.serial, timeout=20)
+        user = device.current_user()
+        check_target(device, user, update)
 
     target = ROOT / "target"
     target.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target) as work:
         release = build_release(Path(work), args.offline)
         print(f"Verified reader {release.version} (build {release.code}), signer SHA-256 {release.signer}")
-        print(release.apk.replace(target / release.apk.name))
+        if args.action == "apk":
+            print(release.apk.replace(target / release.apk.name))
+        else:
+            install_release(device, release, update, user)
 
 
 if __name__ == "__main__":

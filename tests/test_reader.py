@@ -1,10 +1,10 @@
-"""Guard the signing identity without creating or accessing a real signing key."""
+"""Test signing and device selection without using a real key or ADB connection."""
 
 from pathlib import Path
 import os
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 from tools import reader
 
@@ -40,3 +40,99 @@ class SigningTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "Restore"):
                     reader.build_release(Path(directory), offline=True)
                 run.assert_not_called()
+
+
+class UpdateTest(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        apk = Path(work.name) / "reader.apk"
+        apk.write_bytes(b"new")
+        self.release = reader.Release(apk, "0.2.0", 2, "same signer")
+        self.device = reader.Device("emulator-5556")
+        self.device.adb = Mock()
+        self.path = "/data/app/~~abc=/dev.synanc.reader-abc==/base.apk"
+        self.probe = f"package:{self.path}=dev.synanc.reader.probe versionCode:1"
+        self.old = f"package:{self.path}=dev.synanc.reader versionCode:1"
+        self.new = f"package:{self.path}=dev.synanc.reader versionCode:2"
+        self.digest = reader.sha256(b"new").hexdigest()
+
+    def install(self, *responses, update=True):
+        self.device.adb.side_effect = ["1", "10", *responses]
+        reader.install_release(self.device, self.release, update, "10")
+
+    def test_only_explicit_wireless_or_emulator_serials(self):
+        for serial in ("", "USB123", "0.0.0.0:5555", "192.168.1.1", "192.168.1.1:0", "emulator-1;id"):
+            with self.subTest(serial=serial), self.assertRaises(ValueError):
+                reader.Device(serial)
+        target = "192.168.1.10:42421"
+        with patch("subprocess.run") as run:
+            run.return_value.returncode = 0
+            reader.Device(target).adb("shell", "getprop", "ro.kernel.qemu")
+            self.assertEqual(run.call_args.args[0][:3], ["adb", "-s", target])
+
+    def test_wireless_update_connects_to_the_selected_address_before_building(self):
+        target = "192.168.1.10:42421"
+        with patch("sys.argv", ["reader", "update", target, "--offline"]), \
+                patch.object(reader.Device, "adb", side_effect=["connected", "0", "10", ""]) as adb, \
+                patch.object(reader, "build_release") as build:
+            with self.assertRaisesRegex(RuntimeError, "No reader installed"):
+                reader.main()
+            self.assertEqual(adb.call_args_list[0], call("connect", target, timeout=20))
+            build.assert_not_called()
+
+    def test_refuse_wrong_device_ambiguous_package_or_downgrade(self):
+        invalid = ["", self.probe, "unknown", self.old + "\n" + self.new,
+                   self.old.replace("abc=", "abc;"), self.old.replace("versionCode:1", "versionCode:3")]
+        for response in invalid:
+            with self.subTest(response=response), self.assertRaises(RuntimeError):
+                self.install(response)
+        with self.assertRaises(RuntimeError):
+            self.install(self.old, update=False)
+        for responses in (["0"], ["1", "12"]):
+            self.device.adb.side_effect = responses
+            with self.assertRaises(RuntimeError):
+                reader.install_release(self.device, self.release, True, "10")
+        self.assertTrue(all(c.args[0] == "shell" for c in self.device.adb.call_args_list))
+
+    def test_mismatched_signer_stops_before_installation(self):
+        with patch.object(reader, "signer_digest", return_value="other signer"):
+            with self.assertRaisesRegex(RuntimeError, "Different signing key"):
+                self.install(self.old, "pulled")
+        self.assertEqual(self.device.adb.call_args.args[:2], ("pull", self.path))
+
+    def test_install_rejects_replacement_even_with_probe_present(self):
+        self.install(self.probe, "Success", self.new, self.digest, update=False)
+        self.device.adb.assert_any_call("install", "-R", "--user", "10", str(self.release.apk))
+
+    @patch.object(reader, "signer_digest", return_value="same signer")
+    def test_repeated_build_number_requires_identical_apk(self, _):
+        def pull(old):
+            def respond(*args):
+                if args[0] == "pull":
+                    Path(args[2]).write_bytes(old)
+                    return ""
+                return {"getprop": "1", "am": "10", "pm": self.new}[args[1]]
+            return respond
+
+        self.device.adb.side_effect = pull(b"new")
+        reader.install_release(self.device, self.release, True, "10")
+        self.device.adb.side_effect = pull(b"changed")
+        with self.assertRaisesRegex(RuntimeError, "Increase versionCode"):
+            reader.install_release(self.device, self.release, True, "10")
+        self.assertFalse(any(c.args[0] == "install" for c in self.device.adb.call_args_list))
+
+    @patch.object(reader, "signer_digest", return_value="same signer")
+    def test_update_checks_both_version_and_contents(self, _):
+        for version, checksum in [(self.old, self.digest), (self.new, "wrong")]:
+            with self.assertRaises(RuntimeError):
+                self.install(self.old, "pulled", "Success", version, checksum)
+        self.install(self.old, "pulled", "Success", self.new, self.digest)
+        installs = [c for c in self.device.adb.call_args_list if c.args[0] == "install"]
+        self.assertEqual(installs, [call("install", "-r", "--user", "10", str(self.release.apk))] * 3)
+
+    @patch.object(reader, "signer_digest", return_value="same signer")
+    def test_android_rejection_never_triggers_retry_or_uninstall(self, _):
+        with self.assertRaisesRegex(RuntimeError, "rejected"):
+            self.install(self.old, "pulled", "Failure [rejected]")
+        self.assertEqual(self.device.adb.call_args.args[0], "install")

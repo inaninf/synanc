@@ -14,6 +14,10 @@ import time
 
 
 ROOT = Path(__file__).resolve().parents[1]
+# Also support direct invocation as python3 tests/device_sync.py.
+sys.path.insert(0, str(ROOT))
+from tools.adb import Device as AndroidDevice, is_emulator, is_wireless
+
 SERVER = ROOT / "target/release/synanc"
 APK = ROOT / "android/app/build/outputs/apk/probe/app-probe.apk"
 PACKAGE = "dev.synanc.reader.probe"
@@ -22,32 +26,10 @@ SINGLE = "New Arrivals/One.epub"
 MIB = 1024 * 1024
 
 
-class Device:
-    def __init__(self, serial):
-        self.serial = serial
-
-    def adb(self, *args, timeout=120, missing_ok=False):
-        try:
-            result = subprocess.run(
-                ["adb", "-s", self.serial, *args], text=True, capture_output=True, timeout=timeout,
-            )
-        except subprocess.TimeoutExpired:
-            raise RuntimeError(f"adb {args[0]} timed out") from None
-        if missing_ok and result.returncode == 1 and not result.stdout.strip() and not result.stderr.strip():
-            return ""
-        if result.returncode:
-            detail = result.stderr.strip() or result.stdout.strip()
-            raise RuntimeError(f"adb {args[0]} failed. {detail}")
-        return result.stdout.strip()
-
+class Device(AndroidDevice):
     @contextmanager
     def installed(self):
-        emulated = self.adb("shell", "getprop", "ro.kernel.qemu") == "1"
-        if emulated != self.serial.startswith("emulator-"):
-            raise RuntimeError("The selected device does not match the requested device type")
-        user = self.adb("shell", "am", "get-current-user")
-        if not user.isdecimal():
-            raise RuntimeError("Could not identify the current Android user")
+        user = self.current_user()
         if self.adb("shell", "pm", "path", "--user", user, PACKAGE, missing_ok=True):
             raise RuntimeError(f"{PACKAGE} already exists. Refusing to replace it.")
         # -R rejects a replacement even if a second invocation raced the preflight.
@@ -230,16 +212,10 @@ def arguments(argv=None):
     parser.add_argument("--books", type=int, default=24, help="number of seed books (default 24, maximum 5000)")
     parser.add_argument("--batch", type=int, default=16, help="mixed update size (default 16, maximum 1000)")
     args = parser.parse_args(argv)
-    if args.emulator is not None and not re.fullmatch(r"emulator-[0-9]+", args.emulator):
+    if args.emulator is not None and not is_emulator(args.emulator):
         parser.error("expected an explicit emulator serial")
-    if args.wireless is not None:
-        host, _, port = args.wireless.partition(":")
-        try:
-            IPv4Address(host)
-        except ValueError:
-            parser.error("expected an IPv4 wireless ADB serial")
-        if not re.fullmatch(r"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535:
-            parser.error("expected an IPv4 wireless ADB serial with a port")
+    if args.wireless is not None and not is_wireless(args.wireless):
+        parser.error("expected an IPv4 wireless ADB serial with a port")
     lan = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
     if args.wifi_host and not any(args.wifi_host in IPv4Network(prefix) for prefix in lan):
         parser.error("--wifi-host must specify one private LAN IPv4 address")

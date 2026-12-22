@@ -20,6 +20,14 @@ signing-key:
 apk *flags:
     @python3 -B -m tools.reader apk "$@"
 
+# Build, sign and install on a new reader using the wireless debugging IP:PORT
+install-reader serial *flags:
+    @python3 -B -m tools.reader install "$@"
+
+# Update the installed reader in place using the wireless debugging IP:PORT
+update-reader serial *flags:
+    @python3 -B -m tools.reader update "$@"
+
 # Run Rust, Python and Android host tests against a real loopback server
 test: build
     cargo test --workspace --all-features --locked
