@@ -23,7 +23,7 @@ import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
 import kotlin.system.measureNanoTime
 
-private class Server(
+internal class Server(
     exe: String,
     library: Path,
     state: Path,

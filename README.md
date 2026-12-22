@@ -4,6 +4,8 @@ synanc copies a laptop directory to an Android e-reader over Wi-Fi. The Rust ser
 and Linux. The Kotlin app writes ordinary files into a folder on the reader's internal storage or
 microSD card.
 
+Run `just` in the checkout to list the build, test and management commands.
+
 ## Set up the laptop
 
 Use Rust, a C compiler and the `openssl` command for the initial certificate. From this checkout,
@@ -253,6 +255,18 @@ If a directory and a file need the same name, sync stops at the conflict. Move t
 file or directory somewhere safe on the reader, then sync again to install the new layout.
 
 ## Test
+
+`just test` runs the Rust, Python and Android host suites, including real loopback
+syncs. `just test-dashboard`, `just test-storage` and `just test-device` run the
+environment-specific checks described below.
+
+`just test-compat` builds both sides at the last pre-versioning commit (`7cc8e18`)
+and from the current checkout. Keep that commit in local Git history. Add `--offline`
+to use cached dependencies. In each upgrade order, it starts with both older builds,
+updates one side, interrupts a sync after publication but before the index commit,
+then updates the other side and resumes. The tests reuse the original credential,
+library, Android SQLite database and destination. Both mixed pairs also exercise
+short-code pairing. No device is needed.
 
 Run `cargo test --locked` for the server. To exercise the dashboard in Firefox on Linux,
 build the release binary and run `python3 tests/dashboard_browser.py` from the repository
