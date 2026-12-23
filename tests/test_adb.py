@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from tools import reader
 
@@ -201,6 +201,20 @@ class ConnectionTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "connection"):
                 device.uninstall("dev.synanc.reader.probe", "10")
         self.check_no_package_command()
+
+    def test_second_install_is_refused_during_final_checksum(self):
+        other = Mock(serial=self.address)
+        other.current_user.return_value = "10"
+
+        def compete():
+            with self.assertRaisesRegex(RuntimeError, "Another reader install"):
+                reader.install_release(other, self.build(self.root, True), True, "10")
+
+        self.verifying = Mock(side_effect=compete)
+        self.invoke("install")
+        self.verifying.assert_called_once()
+        other.install.assert_not_called()
+        self.check_install("first", "-R")
 
     def test_connection_loss_during_the_final_checksum_does_not_report_success(self):
         self.verifying = lambda: self.reconnect("41")
