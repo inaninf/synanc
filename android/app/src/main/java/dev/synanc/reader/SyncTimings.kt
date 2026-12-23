@@ -46,6 +46,7 @@ internal class TimedRecords(private val records: Records, private val timings: S
     override fun clearCreations() = timed { records.clearCreations() }
     override fun entries() = timed { records.entries() }
     override fun invalidate(path: String) = timed { records.invalidate(path) }
+    override fun changeSpelling(from: String, to: String) = timed { records.changeSpelling(from, to) }
     override fun restoreInvalidated(book: Book) = timed { records.restoreInvalidated(book) }
     override fun record(book: Book) = timed { records.record(book) }
     override fun forget(path: String) = timed { records.forget(path) }

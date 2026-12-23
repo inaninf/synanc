@@ -42,6 +42,8 @@ internal interface Records {
     // An empty digest keeps the path managed but forces verification before reuse.
     fun entries(): Map<String, String>
     fun invalidate(path: String) // Only an existing row can be invalidated or restored.
+    // Merge two names for one file atomically. Neither cached digest is trustworthy.
+    fun changeSpelling(from: String, to: String)
     fun restoreInvalidated(book: Book)
     fun record(book: Book)
     fun forget(path: String)
@@ -250,6 +252,8 @@ private class InstallPlan(private val destination: Destination, private val path
         val requested = paths.files[paths.key(path)] ?: return
         requireVacant(destination.resolveBook(requested))
         reserve(requested)
+        // An older index can still claim this vacant name under another spelling.
+        if (requested != path) records.forget(requested)
     }
 
     fun mustRedirect(path: String): Boolean {
@@ -397,6 +401,40 @@ private fun Destination.layoutChanged(path: String, name: String, paths: Manifes
     return true
 }
 
+// Older interrupted syncs can leave two rows for the same physical file.
+// Consolidate those even if the laptop has since retired both spellings.
+private fun Destination.reconcileSpellings(
+    indexed: MutableMap<String, String>,
+    paths: ManifestPaths,
+    checkRunning: () -> Unit,
+) {
+    val names = HashMap(paths.files)
+    for (path in indexed.keys.toList()) {
+        val key = paths.key(path)
+        val spelling = names.putIfAbsent(key, path) ?: continue
+        if (path == spelling || key in paths.directories || paths.fileAbove(key) != null) continue
+        checkRunning()
+
+        // Unicode case folding can group names that this volume keeps separate.
+        val old = resolveBook(path)
+        val current = resolveBook(spelling)
+        val oldAttrs = attributes(old)
+        val currentAttrs = attributes(current)
+        if (oldAttrs == null) {
+            if (currentAttrs == null && spelling in indexed) {
+                records.invalidate(spelling)
+                indexed[spelling] = ""
+            }
+            records.forget(path)
+            indexed.remove(path)
+        } else if (oldAttrs.isRegularFile && currentAttrs?.isRegularFile == true && Files.isSameFile(old, current)) {
+            records.changeSpelling(path, spelling)
+            indexed.remove(path)
+            indexed[spelling] = ""
+        }
+    }
+}
+
 private fun Destination.deleteRetiredCopy(path: String, newSpelling: String?): Boolean {
     val target = resolveBook(path)
     val attrs = attributes(target) ?: return false
@@ -443,6 +481,7 @@ internal fun Destination.synchronize(
     }
     if (recovered != null && recovered in manifest.files) counts.adopted++
     val unmatched = records.entries().toMutableMap()
+    if (foldCase) reconcileSpellings(unmatched, paths, checkRunning)
     val moveSources = HashMap<String, ArrayDeque<String>>()
     val entries = unmatched.iterator()
     for ((path, digest) in entries) {

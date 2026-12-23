@@ -43,6 +43,9 @@ internal class MemoryRecords : Records {
     override fun clearCreations() = creations.clear()
     override fun entries(): Map<String, String> = files.toMap()
     override fun invalidate(path: String) { files.replace(path, "") }
+    override fun changeSpelling(from: String, to: String) {
+        if (files.remove(from) != null) files[to] = ""
+    }
     override fun restoreInvalidated(book: Book) { files.replace(book.path, "", book.sha256) }
     override fun record(book: Book) { files[book.path] = book.sha256 }
     override fun forget(path: String) { files.remove(path) }

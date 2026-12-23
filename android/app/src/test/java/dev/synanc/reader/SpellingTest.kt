@@ -1,0 +1,112 @@
+package dev.synanc.reader
+
+import com.google.common.jimfs.Configuration
+import com.google.common.jimfs.Jimfs
+import com.google.common.jimfs.PathNormalization.CASE_FOLD_ASCII
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.io.path.readText
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], manifest = Config.NONE)
+class SpellingTest {
+    private fun onCard(insensitive: Boolean = true, test: (Path) -> Unit) {
+        val config = Configuration.unix().toBuilder()
+        if (insensitive) config.setNameCanonicalNormalization(CASE_FOLD_ASCII)
+        Jimfs.newFileSystem(config.build()).use { fs -> test(Files.createDirectory(fs.getPath("/card"))) }
+    }
+
+    private fun Path.openIndex(use: (Destination) -> Unit) {
+        Index(RuntimeEnvironment.getApplication()).use { use(it.bind(this, "Books", "library")) }
+    }
+
+    private fun Path.sync(name: String, text: String, interrupt: Boolean = false) {
+        val item = book(name, text.toByteArray())
+        val manifest = Manifest("library", listOf(item), emptySet())
+        openIndex { bound ->
+            val records = object : Records by bound.records {
+                override fun record(book: Book) {
+                    bound.records.record(book)
+                    if (interrupt && book == item) throw IOException("after publication")
+                }
+            }
+            val destination = Destination(bound.root, bound.stage, records)
+            fun run() = destination.synchronize(manifest, false, { text.byteInputStream() }, {}, {})
+            if (interrupt) {
+                val failure = assertThrows(IOException::class.java) { run() }
+                assertEquals("after publication", failure.message)
+            } else run()
+            assertEquals(text, bound.root.resolve(name).readText())
+        }
+    }
+
+    @Test fun retryAndRollbackAfterCaseOnlyRenames() {
+        for (interruptFirst in listOf(false, true)) for (rollback in listOf(false, true)) {
+            onCard { card ->
+                val old = "A/Book.epub"
+                val new = "a/book.epub"
+                card.sync(old, "old", interruptFirst)
+                val note = Files.write(card.resolve("Books/A/notes"), "mine".toByteArray())
+                card.sync(new, "new", interrupt = true)
+                val (name, text) = if (rollback) old to "old" else new to "new"
+                card.sync(name, text)
+                card.openIndex { destination ->
+                    val digest = book(name, text.toByteArray()).sha256
+                    assertEquals(mapOf(name to digest), destination.records.entries())
+                    assertTrue(destination.records.plannedCreations().isEmpty())
+                }
+                assertEquals("mine", note.readText())
+            }
+        }
+    }
+
+    @Test fun bothSpellingsFromAnOlderIndexRequireVerificationBeforeReuse() = onCard { card ->
+        card.sync("Book", "old")
+        card.openIndex { destination ->
+            Files.write(destination.root.resolve("book"), "new".toByteArray())
+            destination.records.record(book("book", "new".toByteArray()))
+        }
+        card.sync("Book", "old")
+        card.sync("book", "new")
+    }
+
+    @Test fun aStagedRemovalFromAnOlderIndexCanLeaveAnotherSpellingBehind() = onCard { card ->
+        card.sync("Book", "old")
+        card.openIndex { destination ->
+            destination.records.record(book("book", "new".toByteArray()))
+            destination.records.pending = PendingRemoval("Book")
+            Files.move(destination.root.resolve("Book"), destination.retired)
+        }
+        card.sync("book", "new")
+    }
+
+    @Test fun equivalentUnicodeCaseKeysCanStillBeSeparateFiles() = onCard { card ->
+        card.sync("Stra\u00dfe", "old")
+        card.sync("Strasse", "new", interrupt = true)
+        assertEquals("old", card.resolve("Books/Stra\u00dfe").readText())
+        card.sync("Strasse", "new")
+        assertFalse(Files.exists(card.resolve("Books/Stra\u00dfe")))
+    }
+
+    @Test fun aPlannedCreationCannotClaimAnUnrelatedFileUnderAnotherSpelling() = onCard { card ->
+        card.openIndex { it.records.planCreations(listOf("Book")) }
+        val note = Files.write(card.resolve("Books/Book"), "mine".toByteArray())
+        assertThrows(IllegalStateException::class.java) { card.sync("book", "new") }
+        assertEquals("mine", note.readText())
+    }
+
+    @Test fun distinctNamesRemainIndependentOnCaseSensitiveStorage() = onCard(insensitive = false) { card ->
+        card.sync("Book", "old")
+        card.sync("book", "new", interrupt = true)
+        assertEquals("old", card.resolve("Books/Book").readText())
+        card.sync("Book", "old")
+        assertFalse(Files.exists(card.resolve("Books/book")))
+    }
+}

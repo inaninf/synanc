@@ -212,6 +212,11 @@ internal class Index(context: Context) : SQLiteOpenHelper(context, "index.sqlite
                 db.execSQL("UPDATE books SET sha256 = '' WHERE root = ? AND path = ?", arrayOf(key, path))
             }
 
+            override fun changeSpelling(from: String, to: String) {
+                db.execSQL("UPDATE OR REPLACE books SET path = ?, sha256 = '' WHERE root = ? AND path = ?",
+                    arrayOf(to, key, from))
+            }
+
             override fun restoreInvalidated(book: Book) {
                 db.execSQL("UPDATE books SET sha256 = ? WHERE root = ? AND path = ? AND sha256 = ''",
                     arrayOf(book.sha256, key, book.path))
