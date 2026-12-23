@@ -13,7 +13,44 @@ import tempfile
 from compatibility import ROOT, extract_baseline
 
 sys.path.insert(0, str(ROOT))
-from tools.reader import signer_digest
+from tools.reader import build_tool, check_release_manifest, signer_digest
+
+
+def check_manifest_rejections(work):
+    # Compile real binary manifests, including variants that differ in only one field.
+    platform = Path(os.environ["ANDROID_HOME"]) / "platforms/android-35/android.jar"
+    manifest = work / "AndroidManifest.xml"
+    apk = work / "fixture.apk"
+
+    def build(package="dev.synanc.reader", major="", debug="false"):
+        manifest.write_text(f"""<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="{package}" android:versionCode="42" android:versionName="1.2.3" {major}>
+    <uses-sdk android:minSdkVersion="30" />
+    <application android:debuggable="{debug}" />
+</manifest>""")
+        subprocess.run([
+            build_tool("aapt2"), "link", "--manifest", manifest, "-I", platform, "-o", apk,
+        ], check=True)
+
+    def reject(reason, version="1.2.3", code=42):
+        try:
+            check_release_manifest(apk, version, code)
+        except RuntimeError as error:
+            if "APK manifest" not in str(error):
+                raise
+        else:
+            raise AssertionError(f"Accepted {reason}")
+
+    build()
+    check_release_manifest(apk, "1.2.3", 42)
+    reject("a stale build number", code=43)
+    reject("a stale version name", version="1.2.4")
+    build(package="dev.synanc.reader.probe")
+    reject("a different Android package")
+    build(major='android:versionCodeMajor="1"')
+    reject("a build number with high bits set")
+    build(debug="true")
+    reject("a debuggable build")
 
 
 def check_releases(work, options):
@@ -62,4 +99,5 @@ if __name__ == "__main__":
     parser.add_argument("--offline", action="store_true", help="Use cached build dependencies")
     options = ["--offline"] if parser.parse_args().offline else []
     with tempfile.TemporaryDirectory() as work:
+        check_manifest_rejections(Path(work))
         check_releases(Path(work), options)

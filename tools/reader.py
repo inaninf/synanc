@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -43,16 +44,16 @@ def create_key(key):
     print(f"Created {key}. Back up this file and store its password separately.")
 
 
-def apksigner():
+def build_tool(name):
     sdk = os.environ.get("ANDROID_HOME")
     if not sdk:
         raise RuntimeError("Set ANDROID_HOME to your Android SDK directory.")
-    return Path(sdk) / "build-tools/35.0.0/apksigner"
+    return Path(sdk) / "build-tools/35.0.0" / name
 
 
 def signer_digest(apk):
     result = subprocess.run(
-        [apksigner(), "verify", "--print-certs", apk], check=True, text=True, stdout=subprocess.PIPE,
+        [build_tool("apksigner"), "verify", "--print-certs", apk], check=True, text=True, stdout=subprocess.PIPE,
     )
     digests = re.findall(r"^Signer #\d+ certificate SHA-256 digest: ([a-fA-F0-9]{64})$", result.stdout, re.M)
     if len(digests) != 1:
@@ -68,6 +69,23 @@ class Release:
     signer: str
 
 
+def check_release_manifest(apk, version, code):
+    aapt = build_tool("aapt2")
+    badging = subprocess.check_output([aapt, "dump", "badging", apk], text=True)
+    package = re.match(
+        r"package: name='([^'\r\n]+)' versionCode='([0-9]+)' versionName='([^'\r\n]+)'(?= |\r?\n|$)", badging,
+    )
+    if not package or package.groups() != (PACKAGE, str(code), version):
+        raise RuntimeError("APK manifest does not match the reader release. Rebuild before installing.")
+    if "application-debuggable" in badging.splitlines():
+        raise RuntimeError("The APK manifest enables debugging. Build a release APK.")
+
+    # Build Tools 35 omits the high half of Android's version code from the badging summary.
+    tree = subprocess.check_output([aapt, "dump", "xmltree", "--file", "AndroidManifest.xml", apk], text=True)
+    if ":versionCode(" not in tree or ":versionCodeMajor(" in tree:
+        raise RuntimeError("Expected versionCode alone in the APK manifest.")
+
+
 def sign_release(directory, key, output):
     metadata = json.loads((directory / "output-metadata.json").read_text())
     if metadata["applicationId"] != PACKAGE or metadata["variantName"] != "release":
@@ -75,11 +93,21 @@ def sign_release(directory, key, output):
     element, = metadata["elements"]
     if element["outputFile"] != "app-release-unsigned.apk" or element["type"] != "SINGLE":
         raise RuntimeError("Expected a single unsigned release APK.")
+    version, code = element["versionName"], element["versionCode"]
+    if type(code) is not int or code <= 0:
+        raise RuntimeError("Expected a positive integer reader versionCode.")
+
+    # A concurrent Gradle build can replace its outputs during the password prompt.
+    # Sign only a checked private copy, then verify the exact bytes we will publish or install.
+    shutil.copyfile(directory / element["outputFile"], output)
+    check_release_manifest(output, version, code)
     subprocess.run([
-        apksigner(), "sign", "--ks", key, "--v4-signing-enabled", "false",
-        "--out", output, directory / element["outputFile"],
+        build_tool("apksigner"), "sign", "--ks", key, "--v4-signing-enabled", "false",
+        "--debuggable-apk-permitted", "false", output,
     ], check=True)
-    return Release(output, element["versionName"], element["versionCode"], signer_digest(output))
+    signer = signer_digest(output)
+    check_release_manifest(output, version, code)
+    return Release(output, version, code, signer)
 
 
 def build_release(work, offline):

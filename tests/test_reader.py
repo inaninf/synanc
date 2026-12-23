@@ -1,7 +1,9 @@
 """Test signing and device selection without using a real key or ADB connection."""
 
-from pathlib import Path
+import json
 import os
+from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import ANY, Mock, call, patch
@@ -40,6 +42,65 @@ class SigningTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "Restore"):
                     reader.build_release(Path(directory), offline=True)
                 run.assert_not_called()
+
+    def test_only_matching_builds_are_signed_published_or_installed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            release = root / "release"
+            release.mkdir()
+            name = "app-release-unsigned.apk"
+            unsigned = release / name
+            unsigned.write_text("dev.synanc.reader 3")
+            (release / "output-metadata.json").write_text(json.dumps({
+                "applicationId": reader.PACKAGE, "variantName": "release",
+                "elements": [{"outputFile": name, "type": "SINGLE", "versionName": "0.3", "versionCode": 3}],
+            }))
+            key = root / "dummy.p12"
+            key.touch()
+            published = root / "target/synanc-reader.apk"
+            published.parent.mkdir()
+            published.write_bytes(b"previous release")
+
+            def run(command, **kwargs):
+                tool = Path(command[0]).name
+                if tool == "gradlew":
+                    return subprocess.CompletedProcess(command, 0)
+                if tool == "apksigner" and command[1] == "sign":
+                    candidate = Path(command[-1])
+                    self.assertFalse(candidate.samefile(unsigned), "Signing the shared Gradle output")
+                    self.assertEqual(candidate.read_text(), "dev.synanc.reader 3", "Signing the wrong APK")
+                    # The signature alone must not authorize a different build.
+                    candidate.write_text("dev.synanc.reader 2")
+                    return subprocess.CompletedProcess(command, 0)
+                if tool == "aapt2":
+                    package, code = Path(command[-1]).read_text().split()
+                    if command[2] == "badging":
+                        output = f"package: name='{package}' versionCode='{code}' versionName='0.3'\n"
+                    else:
+                        self.assertEqual(command[2], "xmltree")
+                        output = f"A: android:versionCode(0x0101021b)={code}"
+                    return subprocess.CompletedProcess(command, 0, stdout=output)
+                self.fail(f"Unexpected command {command}")
+
+            device = Mock()
+            device.serial = "emulator-5556"
+            device.current_user.return_value = "0"
+            installed = "package:/data/app/reader/base.apk=dev.synanc.reader versionCode:2"
+            with patch.multiple(
+                reader, ROOT=root, RELEASE=release, Device=Mock(return_value=device),
+                signing_key=Mock(return_value=key), signer_digest=Mock(return_value="same signer"),
+            ), patch.dict(os.environ, ANDROID_HOME=str(root)), patch("subprocess.run", side_effect=run):
+                for args in (["apk"], ["install", device.serial], ["update", device.serial]):
+                    device.adb.return_value = installed if args[0] == "update" else ""
+                    with self.subTest(args=args), patch("sys.argv", ["reader", *args]):
+                        with self.assertRaisesRegex(RuntimeError, "APK manifest"):
+                            reader.main()
+                        self.assertEqual(published.read_bytes(), b"previous release")
+                        self.assertFalse(any(c.args[0] == "install" for c in device.adb.call_args_list))
+
+                unsigned.write_text("dev.synanc.reader.probe 3")
+                with patch("sys.argv", ["reader", "apk"]), self.assertRaisesRegex(RuntimeError, "APK manifest"):
+                    reader.main()
 
 
 class UpdateTest(unittest.TestCase):

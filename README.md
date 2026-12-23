@@ -132,7 +132,9 @@ password. The signing tool accepts any single key alias. The updated app still u
 the debug signing identity. Choose a private release key before the first install on
 a new reader.
 
-`just apk` prompts for the password and writes a verified `target/synanc-reader.apk`.
+`just apk` checks the package name, version name and build number in the APK against
+Gradle's release metadata. It prompts for the password, signs a private copy and
+checks the signed APK again before writing `target/synanc-reader.apk`.
 Use `just apk --offline` with cached dependencies. The password goes directly to the
 Android signing tools. Keep it out of repository files, Gradle properties and shell history.
 For each new reader release, increase `versionCode` and set `versionName` in
@@ -324,8 +326,8 @@ an incompatible empty manifest without losing its pending addition or retiring m
 files. Each mixed pair also tests short-code pairing, runs generated sync histories
 over HTTPS and completes an interrupted 1,000-file update.
 
-`just test-signing` uses the Android build tools to sign both releases with the same
-disposable encrypted key and verify their signing certificates. It builds in temporary
+`just test-signing` checks that mismatched and debuggable APKs are rejected, then signs
+both releases and verifies each against the disposable key's certificate. It builds in temporary
 directories and leaves any personal key and release APK alone. Both checks accept
 `--offline` and run without a device.
 
