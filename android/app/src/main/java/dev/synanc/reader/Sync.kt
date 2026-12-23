@@ -246,14 +246,22 @@ private class InstallPlan(private val destination: Destination, private val path
         return InstallMode.CREATE
     }
 
-    // Remember a newly vacant source before recovery clears its journal.
-    // The laptop may have reverted the operation while the app was stopped.
-    fun protectIfRequested(path: String) {
-        val requested = paths.files[paths.key(path)] ?: return
-        requireVacant(destination.resolveBook(requested))
-        reserve(requested)
-        // An older index can still claim this vacant name under another spelling.
-        if (requested != path) records.forget(requested)
+    // Before clearing the journal, protect the vacant name if the laptop
+    // restored it and relinquish any other claims left by an older index.
+    fun protectVacatedName(path: String) {
+        val key = paths.key(path)
+        paths.files[key]?.let { requested ->
+            requireVacant(destination.resolveBook(requested))
+            reserve(requested)
+        }
+        for (alias in records.entries().keys) {
+            if (alias == path || paths.key(alias) != key) continue
+            val other = recoveryPath(alias)
+            val original = recoveryPath(path)
+            if (other == null || attributes(other) == null || (original != null && sameRegularFile(other, original))) {
+                records.forget(alias)
+            }
+        }
     }
 
     fun mustRedirect(path: String): Boolean {
@@ -309,7 +317,7 @@ private fun Destination.recoverRemoval(
         val attrs = attributes(path)
         if (attrs?.isRegularFile == true && verified(path, Book(name, attrs.size(), digest))) return
     }
-    plan.protectIfRequested(name)
+    plan.protectVacatedName(name)
     if (staged) finishRemoval(name) else records.forget(name)
 }
 
@@ -321,7 +329,7 @@ private fun Destination.reconcilePublished(
 ): Book? {
     val target = plan.recoveryPath(book.path)
     val matches = target != null && verified(target, book)
-    if (!matches) plan.protectIfRequested(book.path)
+    if (!matches) plan.protectVacatedName(book.path)
     records.transaction {
         if (source != null) records.forget(source)
         if (matches) records.record(book) else records.forget(book.path)
@@ -353,7 +361,7 @@ private fun Destination.recoverMove(
     // Old direct moves recorded the target before forgetting the source.
     // New moves forget the source while the book is still in staging.
     val published = if (move.direct) move.book.path in entries else !staged && move.from !in entries
-    if (staged || published) plan.protectIfRequested(move.from)
+    if (staged || published) plan.protectVacatedName(move.from)
     if (published) return reconcilePublished(move.book, plan, verified, move.from)
     if (staged) {
         check(verified(moving, move.book)) { "Staged book changed at $moving" }
@@ -363,14 +371,14 @@ private fun Destination.recoverMove(
         return current.book
     }
 
-    plan.protectIfRequested(move.book.path)
+    plan.protectVacatedName(move.book.path)
     val ambiguous = if (move.direct) {
         val target = plan.recoveryPath(move.book.path)
         target == null || attributes(target) != null
     } else false
     val source = plan.recoveryPath(move.from)
     val intact = !ambiguous && move.from in entries && source != null && verified(source, move.book)
-    if (!intact) plan.protectIfRequested(move.from)
+    if (!intact) plan.protectVacatedName(move.from)
     // Forgetting an unverified source without clearing the intent would make a
     // second recovery mistake an abandoned move for a published one.
     records.transaction {
@@ -401,6 +409,9 @@ private fun Destination.layoutChanged(path: String, name: String, paths: Manifes
     return true
 }
 
+private fun sameRegularFile(a: Path, b: Path): Boolean =
+    attributes(a)?.isRegularFile == true && attributes(b)?.isRegularFile == true && Files.isSameFile(a, b)
+
 // Older interrupted syncs can leave two rows for the same physical file.
 // Consolidate those even if the laptop has since retired both spellings.
 private fun Destination.reconcileSpellings(
@@ -411,26 +422,24 @@ private fun Destination.reconcileSpellings(
     val names = HashMap(paths.files)
     for (path in indexed.keys.toList()) {
         val key = paths.key(path)
-        val spelling = names.putIfAbsent(key, path) ?: continue
-        if (path == spelling || key in paths.directories || paths.fileAbove(key) != null) continue
+        val representative = names.putIfAbsent(key, path) ?: continue
+        if (path == representative || key in paths.directories || paths.fileAbove(key) != null) continue
         checkRunning()
 
         // Unicode case folding can group names that this volume keeps separate.
         val old = resolveBook(path)
-        val current = resolveBook(spelling)
-        val oldAttrs = attributes(old)
-        val currentAttrs = attributes(current)
-        if (oldAttrs == null) {
-            if (currentAttrs == null && spelling in indexed) {
-                records.invalidate(spelling)
-                indexed[spelling] = ""
+        val other = resolveBook(representative)
+        if (attributes(old) == null) {
+            if (representative in indexed && attributes(other) == null) {
+                records.invalidate(representative)
+                indexed[representative] = ""
             }
             records.forget(path)
             indexed.remove(path)
-        } else if (oldAttrs.isRegularFile && currentAttrs?.isRegularFile == true && Files.isSameFile(old, current)) {
-            records.changeSpelling(path, spelling)
+        } else if (sameRegularFile(old, other)) {
+            records.changeSpelling(path, representative)
             indexed.remove(path)
-            indexed[spelling] = ""
+            indexed[representative] = ""
         }
     }
 }

@@ -58,8 +58,10 @@ class SpellingTest {
                 val (name, text) = if (rollback) old to "old" else new to "new"
                 card.sync(name, text)
                 card.openIndex { destination ->
-                    val digest = book(name, text.toByteArray()).sha256
-                    assertEquals(mapOf(name to digest), destination.records.entries())
+                    destination.synchronize(Manifest("library", emptyList(), emptySet()), false,
+                        { error("unexpected download") }, {}, {})
+                    assertFalse(Files.exists(destination.root.resolve(name)))
+                    assertTrue(destination.records.entries().isEmpty())
                     assertTrue(destination.records.plannedCreations().isEmpty())
                 }
                 assertEquals("mine", note.readText())
@@ -93,6 +95,33 @@ class SpellingTest {
         assertEquals("old", card.resolve("Books/Stra\u00dfe").readText())
         card.sync("Strasse", "new")
         assertFalse(Files.exists(card.resolve("Books/Stra\u00dfe")))
+    }
+
+    @Test fun staleAliasesCannotRetireAReaderFileAtAVacatedName() {
+        val moved = book("other", "old".toByteArray())
+        for (moving in listOf(false, true)) for (forgotSource in listOf(false, true)) {
+            onCard { card ->
+                card.sync("Book", "old")
+                card.openIndex { destination ->
+                    val records = destination.records
+                    records.record(book("book", "earlier".toByteArray()))
+                    records.pending = if (moving) PendingMove("Book", moved) else PendingRemoval("Book")
+                    val source = destination.root.resolve("Book")
+                    Files.move(source, if (moving) destination.moving else destination.retired)
+                    if (forgotSource) records.forget("Book")
+                    Files.write(source, "reader-only".toByteArray())
+                }
+                val files = if (moving) listOf(moved) else emptyList()
+                repeat(2) {
+                    card.openIndex { destination ->
+                        destination.synchronize(Manifest("library", files, emptySet()), false,
+                            { error("unexpected download") }, {}, {})
+                        assertEquals("reader-only", destination.root.resolve("book").readText())
+                        if (moving) assertEquals("old", destination.root.resolve("other").readText())
+                    }
+                }
+            }
+        }
     }
 
     @Test fun aPlannedCreationCannotClaimAnUnrelatedFileUnderAnotherSpelling() = onCard { card ->
