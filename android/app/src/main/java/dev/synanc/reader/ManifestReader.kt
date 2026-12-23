@@ -1,5 +1,7 @@
 package dev.synanc.reader
 
+import com.google.gson.JsonParser
+import com.google.gson.JsonSyntaxException
 import com.google.gson.Strictness
 import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
@@ -24,31 +26,45 @@ private inline fun JsonReader.fields(read: (String) -> Unit) {
     endObject()
 }
 
-private fun JsonReader.text(): String {
-    require(peek() == JsonToken.STRING) { "Expected text at $path" }
-    return nextString()
+// skipValue can skip malformed strings even in strict mode. Fully consume
+// optional fields, including fields whose meaning changed in a future version.
+private fun JsonReader.discard(): Nothing? {
+    JsonParser.parseReader(this)
+    return null
 }
 
-// nextLong and nextInt also accept quoted and floating-point values.
-private fun JsonReader.number(): String? = if (peek() == JsonToken.NUMBER) nextString() else null
+// A future protocol can change any v1 field and put "version" last.
+// Consume wrong types as invalid and check v1 requirements after the version.
+private fun JsonReader.text(): String? = if (peek() == JsonToken.STRING) nextString() else discard()
+private fun JsonReader.number(): String? = if (peek() == JsonToken.NUMBER) nextString() else discard()
 
-private fun JsonReader.book(): Book {
+private inline fun <T : Any> JsonReader.list(item: JsonReader.() -> T?): List<T>? {
+    if (peek() != JsonToken.BEGIN_ARRAY) return discard()
+    beginArray()
+    val result = mutableListOf<T>()
+    var valid = true
+    while (hasNext()) {
+        val value = item()
+        if (value == null) valid = false else result.add(value)
+    }
+    endArray()
+    return result.takeIf { valid }
+}
+
+private fun JsonReader.book(): Book? {
+    if (peek() != JsonToken.BEGIN_OBJECT) return discard()
     var name: String? = null
     var size: Long? = null
     var digest: String? = null
     fields {
         when (it) {
             "path" -> name = text()
-            "size" -> size = requireNotNull(number()?.toLongOrNull()) { "Expected an integer at $path" }
+            "size" -> size = number()?.toLongOrNull()
             "sha256" -> digest = text()
-            else -> skipValue()
+            else -> discard()
         }
     }
-    return Book(
-        requireNotNull(name) { "Missing file path" },
-        requireNotNull(size) { "Missing file size" },
-        requireNotNull(digest) { "Missing file digest" },
-    )
+    return Book(name ?: return null, size ?: return null, digest ?: return null)
 }
 
 internal fun readManifest(input: InputStream): Manifest {
@@ -57,6 +73,8 @@ internal fun readManifest(input: InputStream): Manifest {
     return try {
         parseManifest(json)
     } catch (error: MalformedJsonException) {
+        throw IllegalArgumentException("Invalid JSON in the laptop manifest at ${json.path}", error)
+    } catch (error: JsonSyntaxException) {
         throw IllegalArgumentException("Invalid JSON in the laptop manifest at ${json.path}", error)
     } catch (error: CharacterCodingException) {
         throw IllegalArgumentException("Invalid UTF-8 in the laptop manifest", error)
@@ -68,7 +86,7 @@ private fun parseManifest(json: JsonReader): Manifest {
     var library: String? = null
     var release: String? = null
     var files: List<Book>? = null
-    var ignored: Set<String>? = null
+    var ignored: List<String>? = null
     json.fields {
         when (it) {
             "version" -> {
@@ -76,34 +94,19 @@ private fun parseManifest(json: JsonReader): Manifest {
                 require(version == SYNC_PROTOCOL) { compatibilityError(version) }
             }
             "library" -> library = json.text()
-            "server_version" -> if (json.peek() == JsonToken.STRING) {
-                release = json.text().takeIf { s -> s.length <= 32 && releaseNumber.matches(s) }
-            } else json.skipValue()
-            "files" -> {
-                require(json.peek() == JsonToken.BEGIN_ARRAY) { "Expected a file list" }
-                json.beginArray()
-                files = buildList { while (json.hasNext()) add(json.book()) }
-                json.endArray()
-            }
-            "ignored" -> {
-                require(json.peek() == JsonToken.BEGIN_ARRAY) { "Expected an ignored path list" }
-                json.beginArray()
-                ignored = buildSet {
-                    while (json.hasNext()) require(add(json.text())) { "Duplicate ignored path" }
-                }
-                json.endArray()
-            }
-            else -> json.skipValue()
+            "server_version" -> release = json.text()?.takeIf { s -> s.length <= 32 && releaseNumber.matches(s) }
+            "files" -> files = json.list { book() }
+            "ignored" -> ignored = json.list { text() }
+            else -> json.discard()
         }
     }
     require(json.peek() == JsonToken.END_DOCUMENT) { "Unexpected data after the manifest" }
     require(version != null) { compatibilityError(null) }
     val id = requireNotNull(library) { "Missing library identity" }
     require(libraryId.matches(id)) { "Invalid library identity" }
-    return Manifest(
-        id,
-        requireNotNull(files) { "Missing file list" },
-        requireNotNull(ignored) { "Missing ignored path list" },
-        release,
-    ).also { it.validate() }
+    val books = requireNotNull(files) { "Missing or invalid file list" }
+    val names = requireNotNull(ignored) { "Missing or invalid ignored path list" }
+    val unique = names.toSet()
+    require(unique.size == names.size) { "Duplicate ignored path" }
+    return Manifest(id, books, unique, release).also { it.validate() }
 }

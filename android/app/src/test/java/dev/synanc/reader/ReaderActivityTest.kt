@@ -164,6 +164,17 @@ class ReaderActivityTest {
     @Test fun duplicateFileListsCannotAuthorizeRemovals() =
         rejectBeforeRecovery("""{"version":1,"library":"$library","files":[],"files":[],"ignored":[]}""")
 
+    @Test fun missingFileListCannotAuthorizeRemovals() =
+        rejectBeforeRecovery("""{"version":1,"library":"$library","ignored":[]}""")
+
+    @Test fun missingIgnoredListCannotAuthorizeRemovals() =
+        rejectBeforeRecovery("""{"version":1,"library":"$library","files":[]}""")
+
+    @Test fun malformedOptionalFieldsCannotAuthorizeRemovals() {
+        val broken = "invalid\nstring"
+        rejectBeforeRecovery("""{"version":1,"library":"$library","files":[],"ignored":[],"extra":["$broken"]}""")
+    }
+
     @Test fun fractionalFileSizesCannotAuthorizeRemovals() {
         val digest = book("empty", byteArrayOf()).sha256
         val entry = """{"path":"empty","size":0.25,"sha256":"$digest"}"""

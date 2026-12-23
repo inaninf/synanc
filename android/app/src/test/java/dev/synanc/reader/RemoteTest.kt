@@ -89,6 +89,12 @@ class RemoteTest {
     @Test fun incompatibleResponsesExplainWhichSideNeedsUpdating() {
         val future = assertThrows(IllegalArgumentException::class.java) { manifest("2") }
         assertTrue(future.message!!.startsWith("Update synanc on this reader"))
+        for (fields in listOf("\"files\":{}", "\"ignored\":null", "\"files\":[{\"size\":\"lots\"}]")) {
+            val message = assertThrows(IllegalArgumentException::class.java) {
+                readManifest("""{$fields,"version":2}""".byteInputStream())
+            }
+            assertEquals(future.message, message.message)
+        }
         val unavailable = assertThrows(IOException::class.java) { manifest("1", 406, "2") }
         assertEquals("${future.message} (HTTP 406)", unavailable.message)
         assertTrue(compatibilityError(1, 2).startsWith("Update synanc on the laptop"))
