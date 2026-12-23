@@ -4,7 +4,7 @@ from pathlib import Path
 import os
 import tempfile
 import unittest
-from unittest.mock import Mock, call, patch
+from unittest.mock import ANY, Mock, call, patch
 
 from tools import reader
 
@@ -138,3 +138,53 @@ class UpdateTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "rejected"):
             self.install(self.old, "pulled", "Failure [rejected]")
         self.assertEqual(self.device.adb.call_args.args[0], "install")
+
+    @patch.object(reader, "signer_digest", return_value="same signer")
+    def test_retry_after_a_lost_connection_applies_an_update_once(self, _):
+        for failure in ("before install", "after install", "during verification"):
+            with self.subTest(failure=failure):
+                self.check_interrupted_update(failure)
+
+    def check_interrupted_update(self, failure):
+        updated = False
+        retry = False
+        new_path = "/data/app/updated/base.apk"
+
+        def disconnect(stage):
+            if not retry and stage == failure:
+                raise RuntimeError("connection lost")
+
+        def adb(*args):
+            nonlocal updated
+            if args == ("shell", "getprop", "ro.kernel.qemu"):
+                return "1"
+            if args == ("shell", "am", "get-current-user"):
+                return "10"
+            if args[:4] == ("shell", "pm", "list", "packages"):
+                return self.new.replace(self.path, new_path) if updated else self.old
+            if args[0] == "pull":
+                self.assertEqual(args[1], new_path if updated else self.path)
+                Path(args[2]).write_bytes(b"new" if updated else b"old")
+                return ""
+            if args == ("install", "-r", "--user", "10", str(self.release.apk)):
+                self.assertFalse(updated, "Reinstalled an update that Android already applied")
+                disconnect("before install")
+                updated = True
+                disconnect("after install")
+                return "Success"
+            if args == ("shell", "sha256sum", new_path):
+                disconnect("during verification")
+                return self.digest
+            self.fail(f"Unexpected device command {args}")
+
+        self.device.adb.side_effect = adb
+        with self.assertRaisesRegex(RuntimeError, "connection lost"):
+            reader.install_release(self.device, self.release, True, "10")
+        self.assertEqual(updated, failure != "before install")
+
+        self.device.adb.reset_mock()
+        retry = True
+        reader.install_release(self.device, self.release, True, "10")
+        expected_path = self.path if failure == "before install" else new_path
+        self.device.adb.assert_any_call("pull", expected_path, ANY)
+        self.assertTrue(updated)
