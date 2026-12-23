@@ -5,6 +5,7 @@ from hashlib import sha256
 from http.client import HTTPSConnection
 import json
 from pathlib import Path
+import resource
 import shutil
 import socket
 import ssl
@@ -130,11 +131,26 @@ def check():
     assert commands.read_text() == before + "--user stop synanc.service\n"
 
     state = Path(".local/state/synanc").resolve()
-    subprocess.Popen([state / "server", "run-service", state])
+    # Keep Python's ignored SIGXFSZ so the service gets a write error. A redirected log
+    # would also hit the file size limit, so keep the server's diagnostics off disk.
+    server = subprocess.Popen(
+        [state / "server", "run-service", state], restore_signals=False, stderr=subprocess.DEVNULL,
+    )
     browser.wait("el('state').textContent === 'Ready' && el('start').hidden")
     browser.click("help")
     browser.wait("!el('versions').hidden && el('versions').textContent.includes('Sync v1')")
-    version = request_manifest()
+    # The manifest must still succeed if the diagnostic write fails after truncation.
+    record = state / "versions.lock"
+    assert record.stat().st_size > 0
+    limits = resource.prlimit(server.pid, resource.RLIMIT_FSIZE)
+    try:
+        resource.prlimit(server.pid, resource.RLIMIT_FSIZE, (0, limits[1]))
+        version = request_manifest()
+        assert record.stat().st_size == 0
+    finally:
+        resource.prlimit(server.pid, resource.RLIMIT_FSIZE, limits)
+
+    assert request_manifest() == version
     browser.wait("el('versions').textContent.includes('Last reader 4.7.2')")
     assert browser.js("return el('versions').textContent").startswith(f"Server {version} ")
     browser.click("done")
