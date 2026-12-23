@@ -28,6 +28,7 @@ private inline fun JsonReader.fields(read: (String) -> Unit) {
 
 // skipValue can skip malformed strings even in strict mode. Fully consume
 // optional fields, including fields whose meaning changed in a future version.
+@Suppress("CheckResult")
 private fun JsonReader.discard(): Nothing? {
     JsonParser.parseReader(this)
     return null
