@@ -209,6 +209,32 @@ class ConnectionTest(unittest.TestCase):
         self.check_install("first", "-R")
         self.assertFalse((self.root / "second").exists())
 
+    def test_disconnect_during_a_failed_command_reports_how_to_retry(self):
+        def disconnect(command, **kwargs):
+            self.reconnect("41")
+            return subprocess.CompletedProcess(command, 255, stdout="", stderr="")
+
+        with reader.Device(self.address).session() as device:
+            with patch.object(subprocess, "run", disconnect), self.assertRaisesRegex(
+                RuntimeError, "reconnect and retry"
+            ):
+                device.current_user()
+
+    def test_disconnect_during_upload_reports_how_to_retry_without_resending(self):
+        def disconnect(process, data, timeout):
+            process.stdin.write(data[:256])
+            self.reconnect("41")
+            process.kill()
+            process.wait(timeout=5)
+            return b"", None
+
+        with patch.object(self.popen, "communicate", disconnect), self.assertRaisesRegex(
+            RuntimeError, "reconnect and retry"
+        ):
+            self.invoke("install")
+        self.assertFalse((self.root / "second").exists())
+        self.assertEqual(self.connects, [self.address])
+
     def test_emulator_never_connects_to_a_wireless_address(self):
         self.address = "emulator-5556"
         with reader.Device(self.address).session(connect=True) as device:

@@ -8,6 +8,8 @@ import select
 import shlex
 import subprocess
 
+DISCONNECTED = "Lost the original ADB connection. Check the device address, reconnect and retry."
+
 
 def is_emulator(serial):
     return re.fullmatch(r"emulator-[0-9]+", serial) is not None
@@ -75,14 +77,14 @@ def _shell(selector, command):
 def _expect_newline(stream):
     if select.select([stream.stdout], [], [], 10)[0] and stream.stdout.read(1) == b"\n":
         return
-    raise RuntimeError("Lost the original ADB connection. Check the selected device, reconnect and retry.")
+    raise RuntimeError(DISCONNECTED)
 
 
 def _ping(stream):
     try:
         stream.stdin.write(b"\n")
     except BrokenPipeError:
-        raise RuntimeError("Lost the original ADB connection. Reconnect and retry.") from None
+        raise RuntimeError(DISCONNECTED) from None
     _expect_newline(stream)
 
 
@@ -116,10 +118,12 @@ class Device:
         return ["-t", self._transport]
 
     def adb(self, *args, timeout=120, missing_ok=False):
-        result = _run(self._selector(), *args, timeout=timeout, missing_ok=missing_ok)
-        # Don't accept a verification result across a reconnect, even on the last command.
-        _ping(self._guard)
-        return result
+        selector = self._selector()
+        try:
+            return _run(selector, *args, timeout=timeout, missing_ok=missing_ok)
+        finally:
+            # A disconnect can leave ADB with a stale verification result or an empty error.
+            _ping(self._guard)
 
     def install(self, apk, user, *, replace):
         data = apk.read_bytes()
@@ -130,17 +134,19 @@ class Device:
         self._package("uninstall", "--user", user, package)
 
     def _package(self, action, *args, data=b""):
-        # Wait for the new shell to open, then prove the original connection is still live.
-        # The second echo confirms that read has finished before we stream any binary data.
         command = "echo && read -r start && echo && exec " + shlex.join(["cmd", "package", action, *args])
         with _shell(self._selector(), command) as stream:
             _expect_newline(stream)
             _ping(self._guard)
+            # This newline lets Android run the package command. Send it only after the
+            # original shell answers, then wait for the second echo before sending APK bytes.
             _ping(stream)
             try:
                 output, _ = stream.communicate(data, timeout=120)
             except subprocess.TimeoutExpired:
                 raise RuntimeError(f"Android {action} timed out. Check the device and retry.") from None
+            finally:
+                _ping(self._guard)
             result = output.decode(errors="replace").strip()
             if stream.returncode or "Success" not in result.splitlines():
                 raise RuntimeError(f"Android {action} failed. {result}")
