@@ -19,7 +19,12 @@ pub struct Versions {
 }
 
 pub struct LiveVersions {
-    record: Mutex<(File, Versions)>,
+    record: Mutex<VersionRecord>,
+}
+
+struct VersionRecord {
+    file: File,
+    saved: Option<Versions>,
 }
 
 impl LiveVersions {
@@ -34,14 +39,12 @@ impl LiveVersions {
     fn open(state: &Path) -> Result<Self> {
         let mut file = open_private_file(&state.join(RECORD))?;
         file.try_lock()?;
-        let versions = Versions {
-            server: env!("CARGO_PKG_VERSION").to_owned(),
-            protocol: synanc::SYNC_PROTOCOL,
-            reader: None,
-        };
-        write(&mut file, &versions)?;
+        let versions = write(&mut file, None)?;
         Ok(Self {
-            record: Mutex::new((file, versions)),
+            record: Mutex::new(VersionRecord {
+                file,
+                saved: Some(versions),
+            }),
         })
     }
 
@@ -55,14 +58,15 @@ impl LiveVersions {
         let Ok(mut record) = self.record.lock() else {
             return;
         };
-        let (file, versions) = &mut *record;
-        if versions.reader.as_deref() == reader {
+        if let Some(saved) = &record.saved
+            && saved.reader.as_deref() == reader
+        {
             return;
         }
-        versions.reader = reader.map(str::to_owned);
-        if let Err(error) = write(file, versions) {
-            eprintln!("Could not report reader version: {error}");
-        }
+        // A failed write may have truncated the previous record. Retry even if that reader returns.
+        record.saved = write(&mut record.file, reader)
+            .inspect_err(|error| eprintln!("Could not report reader version: {error}"))
+            .ok();
     }
 
     // Only display the record while its writer is alive. A concurrent
@@ -76,17 +80,61 @@ impl LiveVersions {
     }
 }
 
-fn write(file: &mut File, versions: &Versions) -> Result<()> {
-    let bytes = serde_json::to_vec(versions)?;
+fn write(file: &mut File, reader: Option<&str>) -> Result<Versions> {
+    let versions = Versions {
+        server: env!("CARGO_PKG_VERSION").to_owned(),
+        protocol: synanc::SYNC_PROTOCOL,
+        reader: reader.map(str::to_owned),
+    };
+    let bytes = serde_json::to_vec(&versions)?;
     file.rewind()?;
     file.set_len(0)?;
     file.write_all(&bytes)?;
-    Ok(())
+    Ok(versions)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_reader_reports_after_a_failed_rewrite() -> Result<()> {
+        let _guard = crate::TEST_DESCRIPTORS.blocking_lock();
+        let dir = tempfile::tempdir()?;
+        let path = dir.path();
+        let live = LiveVersions::open(path)?;
+        let read = || LiveVersions::read(path).unwrap().reader;
+        for (retry, truncated) in [
+            (Some("1.2.1"), false),
+            (Some("1.2.1"), true),
+            (Some("1.2.0"), true),
+            (None, true),
+        ] {
+            live.observe(Some("1.2.0"));
+            assert_eq!(read().as_deref(), Some("1.2.0"));
+
+            // Keep the lock while making the next rewrite fail on a read-only descriptor.
+            let read_only = File::open(path.join(RECORD))?;
+            let original = std::mem::replace(&mut live.record.lock().unwrap().file, read_only);
+            live.observe(Some("1.2.1"));
+            assert_eq!(read().as_deref(), Some("1.2.0"));
+            if truncated {
+                // A later failure can leave the file empty, invalidating the previous value too.
+                original.set_len(0)?;
+                assert!(LiveVersions::read(path).is_none());
+            }
+            live.record.lock().unwrap().file = original;
+
+            live.observe(retry);
+            assert_eq!(read().as_deref(), retry);
+
+            // Once saved, repeated observations should leave the file untouched.
+            live.record.lock().unwrap().file.rewind()?;
+            live.observe(retry);
+            assert_eq!(live.record.lock().unwrap().file.stream_position()?, 0);
+        }
+        Ok(())
+    }
 
     #[test]
     fn show_the_latest_reader_observation_only_while_the_server_runs() -> Result<()> {
