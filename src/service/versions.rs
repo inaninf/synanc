@@ -136,10 +136,13 @@ mod tests {
 
             // Simulate a write failure. The next report must reopen the file even
             // if some valid bytes survived or the previous reader returns.
-            let read_only = File::open(path.join(RECORD))?;
-            let mut record = live.record.lock().unwrap();
-            record.as_mut().unwrap().file = read_only;
-            drop(record);
+            {
+                let mut record = live.record.lock().unwrap();
+                let current = record.as_mut().unwrap();
+                current.file = File::open(path.join(RECORD))?;
+                current.file.try_lock()?;
+            }
+            assert_eq!(read().as_deref(), Some("1.2.0"));
             live.observe(Some("1.2.1"));
             assert!(LiveVersions::read(path).is_none());
             if truncated {
