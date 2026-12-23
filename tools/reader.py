@@ -3,6 +3,7 @@
 import argparse
 from contextlib import ExitStack
 from dataclasses import dataclass
+import fcntl
 from hashlib import sha256
 import json
 import os
@@ -20,8 +21,12 @@ PACKAGE = "dev.synanc.reader"
 RELEASE = ROOT / "android/app/build/outputs/apk/release"
 
 
+def signing_directory():
+    return Path.home() / ".config/synanc-signing"
+
+
 def signing_key():
-    default = Path.home() / ".config/synanc-signing/reader.p12"
+    default = signing_directory() / "reader.p12"
     key = Path(os.environ.get("SYNANC_SIGNING_KEY", default)).expanduser()
     if not key.is_absolute() or key.resolve().is_relative_to(ROOT) or key.is_symlink():
         raise RuntimeError("Choose an absolute SYNANC_SIGNING_KEY path outside the checkout, without a symlink.")
@@ -148,6 +153,20 @@ def check_target(device, user, update):
 
 
 def install_release(device, release, update, user):
+    # Share the lock across checkouts, reader addresses and copies of the signing key.
+    # Keep the file in place so later callers always lock the same inode.
+    directory = signing_directory()
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(directory / "install.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "r+b") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError("Another reader install is in progress. Wait for it to finish and retry.") from None
+        _install_locked(device, release, update, user)
+
+
+def _install_locked(device, release, update, user):
     # Signing may have left a password prompt open for some time.
     if device.current_user() != user:
         raise RuntimeError("The active Android user changed during the build. Check the reader and retry.")

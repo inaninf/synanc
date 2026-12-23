@@ -174,6 +174,10 @@ or a changed APK with the same build number stops the update. If the connection 
 check the reader's current address and run the command again. Synanc won't switch to
 a new connection mid-install. An identical installed APK needs no further action.
 
+Synanc allows one reader installation at a time per laptop user, across checkouts. If another
+install is in progress, wait for it to finish and retry. Avoid installing the same app from
+another computer, login or tool during an update. Those installations do not share the lock.
+
 ## Pair and sync
 
 1. Connect the laptop and reader to the same Wi-Fi. Click **Pair reader** in the dashboard

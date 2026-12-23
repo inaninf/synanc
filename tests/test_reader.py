@@ -91,7 +91,7 @@ class SigningTest(unittest.TestCase):
             with patch.multiple(
                 reader, ROOT=root, RELEASE=release, Device=Mock(return_value=device),
                 signing_key=Mock(return_value=key), signer_digest=Mock(return_value="same signer"),
-            ), patch.dict(os.environ, ANDROID_HOME=str(root)), patch("subprocess.run", side_effect=run):
+            ), patch.dict(os.environ, HOME=str(root), ANDROID_HOME=str(root)), patch("subprocess.run", side_effect=run):
                 for args in (["apk"], ["install", device.serial], ["update", device.serial]):
                     device.adb.return_value = installed if args[0] == "update" else ""
                     with self.subTest(args=args), patch("sys.argv", ["reader", *args]):
@@ -109,6 +109,9 @@ class UpdateTest(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
+        home = patch.dict(os.environ, HOME=work.name)
+        home.start()
+        self.addCleanup(home.stop)
         apk = Path(work.name) / "reader.apk"
         apk.write_bytes(b"new")
         self.release = reader.Release(apk, "0.2.0", 2, "same signer")
@@ -157,6 +160,40 @@ class UpdateTest(unittest.TestCase):
         self.assertEqual(self.device.adb.call_args.args[:2], ("pull", self.path))
         self.device.install.assert_not_called()
 
+    def test_competing_updates_cannot_replace_the_same_build_with_different_bytes(self):
+        apk = self.release.apk.with_name("other.apk")
+        apk.write_bytes(b"other")
+        other = reader.Release(apk, self.release.version, self.release.code, self.release.signer)
+        competing = Mock(serial=self.device.serial)
+        competing.current_user.return_value = "10"
+        competing.adb.side_effect = [self.old, "pulled", self.new, reader.sha256(b"other").hexdigest()]
+
+        def verify_while_competing(_):
+            # The first updater has pulled build 1 but has not yet installed build 2.
+            with patch.object(reader, "signer_digest", return_value=other.signer):
+                with self.assertRaisesRegex(RuntimeError, "Another reader install"):
+                    reader.install_release(competing, other, True, "10")
+            return self.release.signer
+
+        with patch.object(reader, "signer_digest", side_effect=verify_while_competing):
+            self.install(self.old, "pulled", self.new, self.digest)
+        self.device.install.assert_called_once()
+        competing.adb.assert_not_called()
+        competing.install.assert_not_called()
+
+        # Once the first install finishes, a retry must inspect the new APK.
+        def installed(*args):
+            if args[0] == "pull":
+                Path(args[2]).write_bytes(self.release.apk.read_bytes())
+                return ""
+            return self.new
+
+        competing.adb.side_effect = installed
+        with patch.object(reader, "signer_digest", return_value=other.signer):
+            with self.assertRaisesRegex(RuntimeError, "Increase versionCode"):
+                reader.install_release(competing, other, True, "10")
+        competing.install.assert_not_called()
+
     def test_install_rejects_replacement_even_with_probe_present(self):
         self.install(self.probe, self.new, self.digest, update=False)
         self.device.install.assert_called_once_with(self.release.apk, "10", replace=False)
@@ -188,11 +225,13 @@ class UpdateTest(unittest.TestCase):
 
     @patch.object(reader, "signer_digest", return_value="same signer")
     def test_android_rejection_never_triggers_retry_or_uninstall(self, _):
+        self.device.uninstall = Mock()
         self.device.install.side_effect = RuntimeError("Failure [rejected]")
         with self.assertRaisesRegex(RuntimeError, "rejected"):
             self.install(self.old, "pulled")
         self.device.install.assert_called_once()
-        self.assertEqual(self.device.adb.call_args.args[0], "pull")
+        self.device.uninstall.assert_not_called()
+        self.assertFalse(any("uninstall" in call.args for call in self.device.adb.call_args_list))
 
     @patch.object(reader, "signer_digest", return_value="same signer")
     def test_retry_after_a_lost_connection_applies_an_update_once(self, _):

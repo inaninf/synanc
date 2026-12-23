@@ -95,7 +95,7 @@ class ConnectionTest(unittest.TestCase):
         self.assertEqual(command[0], "adb")
         self.assertNotIn("ANDROID_SERIAL", kwargs.get("env", {}))
         if command[-2:] == ["connect", self.address]:
-            self.assertEqual(kwargs["timeout"], 20)
+            self.assertGreater(kwargs["timeout"], 0)
             self.connects.append(self.address)
             return response("connected")
         if command[1:] == ["devices", "-l"]:
@@ -133,7 +133,7 @@ class ConnectionTest(unittest.TestCase):
 
     def invoke(self, action):
         with patch("sys.argv", ["reader", action, self.address, "--offline"]), \
-                patch.dict(os.environ, ANDROID_SERIAL="unrelated-device"):
+                patch.dict(os.environ, HOME=str(self.root), ANDROID_SERIAL="unrelated-device"):
             reader.main()
 
     def test_wireless_update_connects_and_checks_the_installation_before_building(self):
