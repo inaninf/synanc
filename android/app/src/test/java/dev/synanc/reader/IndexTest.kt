@@ -70,6 +70,29 @@ class IndexTest {
         }
     }
 
+    @Test fun retryRepairsTheOldEditionAfterAnInterruptedRecheckAndLaptopRollback() {
+        val original = mapOf("book" to "good")
+        val changes = listOf(book("book", "next".toByteArray()), book("moved", "good".toByteArray()))
+        for (change in changes) for (missing in listOf(true, false)) {
+            val folder = "${change.path}-$missing"
+            sync(folder, original)
+            val path = volume.resolve(folder).resolve("book")
+            if (missing) Files.delete(path) else path.toFile().writeText("oops")
+
+            Index(RuntimeEnvironment.getApplication()).use { index ->
+                val destination = index.bind(volume, folder, "original")
+                val manifest = Manifest("original", listOf(change), emptySet())
+                assertThrows(IOException::class.java) {
+                    destination.synchronize(manifest, true, { throw IOException("offline") }, {}, {})
+                }
+            }
+
+            assertEquals(folder, Counts(downloaded = 1), sync(folder, original))
+            assertEquals(original, readerFiles(volume.resolve(folder)))
+            assertEquals(Counts(), sync(folder, original))
+        }
+    }
+
     @Test fun aSecondBindingCannotOverwriteOrDeleteBooksInAnExistingTree() {
         val books = mapOf("a" to "Y", "Shelf/a" to "X")
         for ((first, other) in listOf("Books" to "Books/Shelf", "More/Shelf" to "More")) {

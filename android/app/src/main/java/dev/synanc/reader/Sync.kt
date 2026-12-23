@@ -462,6 +462,7 @@ internal fun Destination.synchronize(
             checkRunning()
             val from = candidates.removeFirst()
             if (verified(resolveBook(from), book)) return from
+            records.invalidate(from)
         }
         return null
     }
@@ -485,8 +486,10 @@ internal fun Destination.synchronize(
             }
             continue
         }
-        if (indexMatches) {
-            // Remember the mismatch even if the download fails and the next sync skips rechecking.
+        // A failed recheck must survive a download error even if the laptop
+        // later reverts to the edition still in the index.
+        val invalidateBeforeDownload = mode == InstallMode.MANAGED && (verifyAll || attrs == null)
+        if (invalidateBeforeDownload) {
             records.invalidate(book.path)
         } else if (mode == InstallMode.CREATE) {
             val from = takeMoveSource(book)
@@ -511,7 +514,7 @@ internal fun Destination.synchronize(
         }
         // From here on, a surviving partial file is evidence that publication never happened.
         if (mode != InstallMode.MANAGED) records.pending = PendingAddition(book)
-        else if (!indexMatches) records.invalidate(book.path)
+        else if (!invalidateBeforeDownload) records.invalidate(book.path)
         if (mode == InstallMode.CREATE) publishCreation(partial, target)
         else Files.move(partial, target, ATOMIC_MOVE, REPLACE_EXISTING)
         records.record(book)
