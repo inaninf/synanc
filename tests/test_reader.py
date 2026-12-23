@@ -4,8 +4,11 @@ from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
+import sys
 import tempfile
+from textwrap import dedent
 import unittest
 from unittest.mock import ANY, Mock, call, patch
 
@@ -164,22 +167,37 @@ class UpdateTest(unittest.TestCase):
         apk = self.release.apk.with_name("other.apk")
         apk.write_bytes(b"other")
         other = reader.Release(apk, self.release.version, self.release.code, self.release.signer)
-        competing = Mock(serial=self.device.serial)
-        competing.current_user.return_value = "10"
-        competing.adb.side_effect = [self.old, "pulled", self.new, reader.sha256(b"other").hexdigest()]
+        checkout = Path.home() / "second"
+        tools = checkout / "tools"
+        tools.mkdir(parents=True)
+        for script in (reader.ROOT / "tools").glob("*.py"):
+            shutil.copy(script, tools)
 
         def verify_while_competing(_):
             # The first updater has pulled build 1 but has not yet installed build 2.
-            with patch.object(reader, "signer_digest", return_value=other.signer):
-                with self.assertRaisesRegex(RuntimeError, "Another reader install"):
-                    reader.install_release(competing, other, True, "10")
+            competitor = dedent("""\
+                from pathlib import Path
+                from unittest import TestCase
+                from unittest.mock import Mock
+                from tools import reader
+
+                device = Mock(serial="192.0.2.8:37123")
+                device.current_user.return_value = "10"
+                release = reader.Release(Path.home() / "other.apk", "0.2.0", 2, "same signer")
+                with TestCase().assertRaisesRegex(RuntimeError, "Another reader install"):
+                    reader.install_release(device, release, True, "10")
+                device.adb.assert_not_called()
+                device.install.assert_not_called()
+            """)
+            subprocess.run(
+                [sys.executable, "-E", "-B", "-S", "-c", competitor],
+                cwd=checkout, check=True, timeout=10,
+            )
             return self.release.signer
 
         with patch.object(reader, "signer_digest", side_effect=verify_while_competing):
             self.install(self.old, "pulled", self.new, self.digest)
         self.device.install.assert_called_once()
-        competing.adb.assert_not_called()
-        competing.install.assert_not_called()
 
         # Once the first install finishes, a retry must inspect the new APK.
         def installed(*args):
@@ -188,6 +206,8 @@ class UpdateTest(unittest.TestCase):
                 return ""
             return self.new
 
+        competing = Mock(serial=self.device.serial)
+        competing.current_user.return_value = "10"
         competing.adb.side_effect = installed
         with patch.object(reader, "signer_digest", return_value=other.signer):
             with self.assertRaisesRegex(RuntimeError, "Increase versionCode"):
