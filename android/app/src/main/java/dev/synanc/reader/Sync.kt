@@ -441,27 +441,39 @@ private fun Destination.reconcileSpellings(
     paths: ManifestPaths,
     checkRunning: () -> Unit,
 ) {
-    val names = HashMap(paths.files)
-    for (path in indexed.keys.toList()) {
-        val key = paths.key(path)
-        val representative = names.putIfAbsent(key, path) ?: continue
-        if (path == representative || key in paths.directories || paths.fileAbove(key) != null) continue
+    for ((key, spellings) in indexed.keys.groupBy(paths.key)) {
+        val requested = paths.files[key]
+        if (spellings.size == 1 && (requested == null || requested == spellings.single())) continue
+        if (key in paths.directories || paths.fileAbove(key) != null) continue
         checkRunning()
 
-        // Unicode case folding can group names that this volume keeps separate.
-        val old = resolveBook(path)
-        val other = resolveBook(representative)
-        if (attributes(old) == null) {
-            if (representative in indexed && attributes(other) == null) {
-                records.invalidate(representative)
-                indexed[representative] = ""
+        // A folded key can cover several physical files. Prefer the requested
+        // spelling for its file and keep one name for each other file.
+        val names = mutableMapOf<String, Path>()
+        if (requested != null) {
+            val target = resolveBook(requested)
+            names[requested] = target
+            if (requested in indexed && attributes(target) == null) {
+                records.invalidate(requested)
+                indexed[requested] = ""
             }
-            records.forget(path)
-            indexed.remove(path)
-        } else if (sameRegularFile(old, other)) {
-            records.changeSpelling(path, representative)
-            indexed.remove(path)
-            indexed[representative] = ""
+        }
+        for (path in spellings) {
+            if (path == requested) continue
+            val old = resolveBook(path)
+            if (attributes(old) == null) {
+                records.forget(path)
+                indexed.remove(path)
+                continue
+            }
+            val match = names.entries.firstOrNull { sameRegularFile(old, it.value) }
+            if (match == null) {
+                names[path] = old
+            } else {
+                records.changeSpelling(path, match.key)
+                indexed.remove(path)
+                indexed[match.key] = ""
+            }
         }
     }
 }

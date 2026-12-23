@@ -12,6 +12,7 @@ import org.robolectric.annotation.Config
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.StandardOpenOption.CREATE_NEW
 import kotlin.io.path.readText
 
 @RunWith(RobolectricTestRunner::class)
@@ -95,6 +96,43 @@ class SpellingTest {
         assertEquals("old", card.resolve("Books/Stra\u00dfe").readText())
         card.sync("Strasse", "new")
         assertFalse(Files.exists(card.resolve("Books/Stra\u00dfe")))
+    }
+
+    @Test fun aMissingIndexedBookIsRestoredBesideADistinctSpelling() = onCard { card ->
+        val old = "Stra\u00dfe"
+        val current = "Strasse"
+        card.sync(old, "old")
+        card.openIndex { it.records.record(book(current, "new".toByteArray())) }
+        card.sync(current, "new")
+        assertFalse(Files.exists(card.resolve("Books/$old")))
+    }
+
+    @Test fun retiringTwoAliasesBesideADistinctSpellingCannotDeleteAReaderFile() = onCard { card ->
+        val source = "Stra\u00dfe"
+        val other = "Strasse"
+        card.sync(source, "old")
+        card.openIndex { bound ->
+            bound.records.record(book("stra\u00dfe", "earlier".toByteArray()))
+            val records = object : Records by bound.records {
+                override var pending: PendingChange?
+                    get() = bound.records.pending
+                    set(value) {
+                        val removed = pending is PendingRemoval && value == null
+                        bound.records.pending = value
+                        if (removed) throw IOException("after removal")
+                    }
+            }
+            val destination = Destination(bound.root, bound.stage, records)
+            val manifest = Manifest("library", listOf(book(other, "new".toByteArray())), emptySet())
+            val failure = assertThrows(IOException::class.java) {
+                destination.synchronize(manifest, false, { "new".byteInputStream() }, {}, {})
+            }
+            assertEquals("after removal", failure.message)
+        }
+        val note = Files.write(card.resolve("Books/$source"), "mine".toByteArray(), CREATE_NEW)
+        repeat(2) { card.sync(other, "new") }
+        assertEquals("mine", note.readText())
+        card.openIndex { assertEquals(setOf(other), it.records.entries().keys) }
     }
 
     @Test fun staleAliasesCannotRetireAReaderFileAtAVacatedName() {
