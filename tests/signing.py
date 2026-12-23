@@ -1,6 +1,7 @@
 """Build two signed releases in temporary checkouts without touching the user's key or APK."""
 
 import argparse
+from hashlib import sha256
 import os
 from pathlib import Path
 import secrets
@@ -40,7 +41,10 @@ def check_releases(work, options):
     if key.stat().st_mode & 0o077:
         raise AssertionError("The disposable signing key is not private")
 
-    digests = []
+    certificate = subprocess.run([
+        "keytool", "-exportcert", "-keystore", key, "-alias", "synanc",
+    ], check=True, input=password.encode(), stdout=subprocess.PIPE).stdout
+    expected = sha256(certificate).hexdigest()
     for project in (old, current):
         if project == current:
             # Existing single-key stores may use a different alias, including Gradle's debug alias.
@@ -48,10 +52,9 @@ def check_releases(work, options):
                 "keytool", "-changealias", "-keystore", key, "-alias", "synanc", "-destalias", "AndroidDebugKey",
             ], check=True, text=True, input=password)
         subprocess.run(["just", "apk", *options], cwd=project, env=env, check=True, text=True, input=password)
-        digests.append(signer_digest(project / "target/synanc-reader.apk"))
-    if digests[0] != digests[1]:
-        raise AssertionError("The two APKs have different signing identities")
-    print("Both APKs verified with the same disposable signing identity.")
+        if signer_digest(project / "target/synanc-reader.apk") != expected:
+            raise AssertionError(f"The {project.name} APK was not signed by the disposable key")
+    print("Both APKs verified against the disposable signing certificate.")
 
 
 if __name__ == "__main__":
