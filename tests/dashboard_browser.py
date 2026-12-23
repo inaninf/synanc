@@ -1,6 +1,7 @@
 """Exercise the embedded dashboard in a disposable Linux network and home directory."""
 
 import base64
+import fcntl
 from hashlib import sha256
 from http.client import HTTPSConnection
 import json
@@ -139,8 +140,6 @@ def check():
     browser.click("help")
     browser.wait("!el('versions').hidden && el('versions').textContent.includes('Sync v1')")
     # The manifest must still succeed if the diagnostic write fails after truncation.
-    record = state / "versions.lock"
-    initial_size = record.stat().st_size
     limits = resource.prlimit(server.pid, resource.RLIMIT_FSIZE)
     try:
         resource.prlimit(server.pid, resource.RLIMIT_FSIZE, (0, limits[1]))
@@ -153,21 +152,15 @@ def check():
     browser.wait("el('versions').textContent.includes('Last reader 4.7.2')")
     assert browser.js("return el('versions').textContent").startswith(f"Server {version} ")
 
-    # Restart with room for the ready record but not the initial version report.
+    # Keep only the version record unavailable through startup and the first request.
     server.terminate()
     server.wait(timeout=5)
     browser.wait("el('state').textContent === 'Not ready'")
-    assert 0 < (state / "ready.lock").stat().st_size < initial_size
-
-    def limit_startup_write():
-        resource.setrlimit(resource.RLIMIT_FSIZE, (initial_size - 1, limits[1]))
-
-    server = subprocess.Popen(
-        command, restore_signals=False, stderr=subprocess.DEVNULL, preexec_fn=limit_startup_write,
-    )
-    browser.wait("el('state').textContent === 'Ready' && el('versions').hidden")
-    assert request_manifest() == version
-    resource.prlimit(server.pid, resource.RLIMIT_FSIZE, limits)
+    with (state / "versions.lock").open("wb") as record:
+        fcntl.flock(record, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        server = subprocess.Popen(command, stderr=subprocess.DEVNULL)
+        browser.wait("el('state').textContent === 'Ready' && el('versions').hidden")
+        assert request_manifest() == version
     assert request_manifest() == version
     browser.wait("!el('versions').hidden && el('versions').textContent.includes('Last reader 4.7.2')")
     browser.click("done")
