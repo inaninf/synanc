@@ -7,6 +7,7 @@ use crate::identity::{Identity, Pairing};
 use crate::{default_state_dir, index_library, open_private_file, pairing};
 use anyhow::{Context, Result, ensure};
 use manager::Manager;
+use rustix::fs::{Mode, OFlags, open};
 use serde::{Deserialize, Serialize};
 use std::env;
 use std::fs::TryLockError;
@@ -77,8 +78,33 @@ pub enum Readiness {
     RestartRequired(SocketAddr),
 }
 
+fn open_status_file(path: &Path, access: OFlags) -> io::Result<File> {
+    let flags = access | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+    let file = File::from(open(path, flags, Mode::RUSR | Mode::WUSR)?);
+    check_status_file(path, &file)?;
+    Ok(file)
+}
+
+// A version report can reuse a descriptor long after startup. Check that
+// the status path still names this file and no other name shares its bytes.
+fn check_status_file(path: &Path, file: &File) -> io::Result<()> {
+    let opened = file.metadata()?;
+    let named = path.symlink_metadata()?;
+    if !opened.is_file()
+        || opened.nlink() != 1
+        || (opened.dev(), opened.ino()) != (named.dev(), named.ino())
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("Refusing linked or replaced status file {}", path.display()),
+        ));
+    }
+    Ok(())
+}
+
 pub fn mark_ready(state: &Path, address: SocketAddr, executable: &Executable) -> Result<File> {
-    let mut file = open_private_file(&state.join("ready.lock"))?;
+    let mut file = open_status_file(&state.join("ready.lock"), OFlags::RDWR | OFlags::CREATE)
+        .context("opening ready.lock")?;
     file.try_lock()
         .context("another managed server is running")?;
     file.set_len(0)?;
@@ -88,7 +114,7 @@ pub fn mark_ready(state: &Path, address: SocketAddr, executable: &Executable) ->
 }
 
 pub fn readiness(state: &Path, configured: SocketAddr) -> Result<Readiness> {
-    let file = match File::open(state.join("ready.lock")) {
+    let file = match open_status_file(&state.join("ready.lock"), OFlags::RDONLY) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Readiness::Stopped),
         Err(e) => return Err(e.into()),
@@ -265,4 +291,48 @@ pub fn uninstall() -> Result<()> {
     manager.reload()?;
     println!("Removed the service. Books, pairing and catalog are unchanged.");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn linked_status_files_cannot_overwrite_books_at_startup() -> Result<()> {
+        let _guard = crate::TEST_DESCRIPTORS.blocking_lock();
+        let address = "127.0.0.1:8787".parse()?;
+        let executable = Executable::running()?;
+        for hard_link in [false, true] {
+            let dir = tempfile::tempdir()?;
+            let state = dir.path().join("state");
+            fs::create_dir(&state)?;
+            let first = dir.path().join("first.epub");
+            let second = dir.path().join("second.epub");
+            for (book, name) in [(&first, "ready.lock"), (&second, "versions.lock")] {
+                fs::write(book, "original")?;
+                if hard_link {
+                    fs::hard_link(book, state.join(name))?;
+                } else {
+                    symlink(book, state.join(name))?;
+                }
+            }
+
+            let ready = mark_ready(&state, address, &executable);
+            let versions = LiveVersions::start(&state);
+            assert_eq!(fs::read(&first)?, b"original");
+            assert!(ready.is_err());
+            assert!(readiness(&state, address).is_err());
+            versions.observe(Some("1.2.0"));
+            assert_eq!(fs::read(&second)?, b"original");
+            assert!(LiveVersions::read(&state).is_none());
+
+            fs::remove_file(state.join("ready.lock"))?;
+            fs::remove_file(state.join("versions.lock"))?;
+            let _ready = mark_ready(&state, address, &executable)?;
+            versions.observe(Some("1.2.0"));
+            assert!(LiveVersions::read(&state).is_some());
+        }
+        Ok(())
+    }
 }

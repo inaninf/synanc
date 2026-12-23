@@ -1,8 +1,9 @@
 //! The dashboard can be newer than the running service. Keep the diagnostic
 //! record separate so older CLIs can still parse ready.lock unchanged.
 
-use crate::open_private_file;
-use anyhow::Result;
+use super::{check_status_file, open_status_file};
+use anyhow::{Context, Result};
+use rustix::fs::OFlags;
 use serde::{Deserialize, Serialize};
 use std::fs::{File, TryLockError};
 use std::io::{Seek, Write};
@@ -64,7 +65,7 @@ impl LiveVersions {
     // Only display the record while its writer is alive. A concurrent
     // rewrite can leave one poll without details and must not break status.
     pub fn read(state: &Path) -> Option<Versions> {
-        let file = File::open(state.join(RECORD)).ok()?;
+        let file = open_status_file(&state.join(RECORD), OFlags::RDONLY).ok()?;
         if !matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)) {
             return None;
         }
@@ -74,9 +75,13 @@ impl LiveVersions {
 
 fn write(path: &Path, file: Option<File>, reader: Option<&str>) -> Result<VersionRecord> {
     let mut file = match file {
-        Some(file) => file,
+        Some(file) => {
+            check_status_file(path, &file)?;
+            file
+        }
         None => {
-            let file = open_private_file(path)?;
+            let file = open_status_file(path, OFlags::RDWR | OFlags::CREATE)
+                .context("opening versions.lock")?;
             file.try_lock()?;
             file
         }
@@ -99,6 +104,35 @@ fn write(path: &Path, file: Option<File>, reader: Option<&str>) -> Result<Versio
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+
+    #[test]
+    fn a_later_report_leaves_linked_or_moved_records_alone() -> Result<()> {
+        let _guard = crate::TEST_DESCRIPTORS.blocking_lock();
+        for moved in [false, true] {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join(RECORD);
+            let other = dir.path().join("other");
+            let live = LiveVersions::start(dir.path());
+            if moved {
+                fs::rename(&path, &other)?;
+                fs::write(&path, "replacement")?;
+            } else {
+                fs::hard_link(&path, &other)?;
+            }
+            let original = fs::read(&other)?;
+            live.observe(Some("1.2.0"));
+            assert_eq!(fs::read(&other)?, original);
+
+            if !moved {
+                fs::remove_file(&path)?;
+            }
+            live.observe(Some("1.2.0"));
+            let report = LiveVersions::read(dir.path()).unwrap();
+            assert_eq!(report.reader.as_deref(), Some("1.2.0"));
+        }
+        Ok(())
+    }
 
     #[test]
     fn retry_startup_even_when_the_next_reader_has_no_version() -> Result<()> {
