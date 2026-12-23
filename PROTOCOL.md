@@ -53,10 +53,14 @@ itself does not establish a version mismatch.
 
 All four top-level fields are required. The integer `version` is 1. The stable `library`
 identifier is 32 lowercase hex digits. A different identifier cannot take over an existing
-destination. Each file has a relative NFC path, a nonnegative byte count and a 64-digit
+destination. Each file has a relative NFC path, a nonnegative integer byte count and a 64-digit
 lowercase SHA-256 digest. Paths use slash separators. Reject empty, dot, dot-dot and NUL
 components, duplicate names, file/directory conflicts, collisions on the destination
 volume and names inside the reserved staging directory. Different paths can share bytes.
+
+Validate the complete snapshot before replacing a working pairing or recovering an interrupted
+sync. Ignored paths obey the same relative path and Unicode rules. Reject repeated manifest
+or file fields and repeated entries in either list. A malformed list cannot authorize removals.
 
 On the manifest request the reader can send `Synanc-Reader-Version: 0.2.0`. The server
 can include a top-level `"server_version": "0.2.0"` in the JSON. These optional strings

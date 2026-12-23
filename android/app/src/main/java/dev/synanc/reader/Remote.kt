@@ -1,6 +1,5 @@
 package dev.synanc.reader
 
-import org.json.JSONObject
 import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
@@ -22,7 +21,6 @@ import kotlin.concurrent.thread
 
 internal const val SYNC_PROTOCOL = 1
 private const val MANIFEST_PATH = "/v$SYNC_PROTOCOL/manifest"
-private val releaseNumber = Regex("[0-9]+(?:\\.[0-9]+)*")
 
 internal fun compatibilityError(laptop: Int?, reader: Int = SYNC_PROTOCOL): String = when {
     laptop == null || laptop <= 0 || laptop == reader ->
@@ -149,22 +147,7 @@ internal class Remote(address: String, code: String, private val connect: (URL) 
     }
 
     fun manifest(timings: SyncTimings? = null): Manifest = timings.measure(Step.MANIFEST) {
-        val json = open(MANIFEST_PATH).bufferedReader(Charsets.UTF_8).use { JSONObject(it.readText()) }
-        // getInt coerces strings and truncates fractional numbers, including 1.5 to 1.
-        val version = json.opt("version") as? Int
-        require(version == SYNC_PROTOCOL) { compatibilityError(version) }
-        val serverVersion = (json.opt("server_version") as? String)?.takeIf {
-            it.length <= 32 && releaseNumber.matches(it)
-        }
-        val library = json.getString("library")
-        require(Regex("[0-9a-f]{32}").matches(library)) { "Invalid library identity" }
-        val files = json.getJSONArray("files")
-        val books = List(files.length()) { i ->
-            val entry = files.getJSONObject(i)
-            Book(entry.getString("path"), entry.getLong("size"), entry.getString("sha256"))
-        }
-        val ignored = json.getJSONArray("ignored")
-        Manifest(library, books, (0 until ignored.length()).map { ignored.getString(it) }.toSet(), serverVersion)
+        open(MANIFEST_PATH).use(::readManifest)
     }
 
     fun blob(book: Book): InputStream = open("/v$SYNC_PROTOCOL/blobs/${book.sha256}")

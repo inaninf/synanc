@@ -45,6 +45,47 @@ class RemoteTest {
         assertEquals("17.5.6", future.serverVersion)
     }
 
+    @Test fun acceptLargeIntegerSizesAndUnknownOptionalFields() {
+        val digest = "a".repeat(64)
+        val json = """{"files":[{"path":"book","size":9007199254740993,"sha256":"$digest","extra":[{}]}],
+            "library":"${"0".repeat(32)}","ignored":["old"],"server_version":{},"version":1}"""
+        val snapshot = readManifest(json.byteInputStream())
+        assertEquals(listOf(Book("book", 9007199254740993L, digest)), snapshot.files)
+        assertEquals(setOf("old"), snapshot.ignored)
+        assertNull(snapshot.serverVersion)
+    }
+
+    @Test fun rejectUnusableOrAmbiguousManifestEntries() {
+        val file = """{"path":"book","size":0,"sha256":"${"a".repeat(64)}"}"""
+        fun reject(files: String = "", ignored: String = "") {
+            val json = """{"version":1,"library":"${"0".repeat(32)}","files":[$files],"ignored":[$ignored]}"""
+            assertThrows(json, IllegalArgumentException::class.java) { readManifest(json.byteInputStream()) }
+        }
+        for (size in listOf("-1", "0.25", "0.0", "\"0\"", "null", "9223372036854775808")) {
+            reject(file.replace(":0,", ":$size,"))
+        }
+        for (path in listOf("", ".", "..", "/a", "a//b", "a/../b", "Cafe\\u0301", "\\ud800", "\\u0000")) {
+            reject(file.replace("book", path))
+            reject(ignored = "\"$path\"")
+        }
+        reject(file.replace("\"book\"", "false"))
+        reject(file.replace("\"size\"", "\"size\":1,\"size\""))
+        reject("$file,$file")
+        reject("$file,${file.replace("book", "book/child")}")
+        reject(file, "\"book\"")
+        reject(ignored = "\"a\",\"a\"")
+    }
+
+    @Test fun rejectInvalidUtf8AndTrailingDocuments() {
+        val prefix = """{"version":1,"library":"${"0".repeat(32)}","files":[],"ignored":[""""
+        val suffix = """"]}"""
+        val bytes = prefix.toByteArray() + byteArrayOf(0x80.toByte()) + suffix.toByteArray()
+        assertThrows(IllegalArgumentException::class.java) { readManifest(bytes.inputStream()) }
+        val json = prefix + "old" + suffix
+        assertEquals(setOf("old"), readManifest(json.byteInputStream()).ignored)
+        assertThrows(IllegalArgumentException::class.java) { readManifest((json + json).byteInputStream()) }
+    }
+
     @Test fun incompatibleResponsesExplainWhichSideNeedsUpdating() {
         val future = assertThrows(IllegalArgumentException::class.java) { manifest("2") }
         assertTrue(future.message!!.startsWith("Update synanc on this reader"))

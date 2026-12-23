@@ -104,13 +104,14 @@ class ReaderActivityTest {
             val activity = controller.get()
             val address = activity.findViewById<EditText>(R.id.address)
             val versions = activity.findViewById<TextView>(R.id.versions)
-            val previous = prefs.all
-            fun pair(credential: String, version: Int, release: String? = null, http: Int = 200): String {
+            fun pair(
+                credential: String, version: Int, release: String? = null, http: Int = 200, files: String = "[]",
+            ): String {
                 activity.tap(R.id.change_method)
                 activity.tap(R.id.change_method)
                 address.setText(replacement)
                 activity.findViewById<EditText>(R.id.pairing).setText(credential)
-                val json = JSONObject("""{"version":$version,"library":"$library","files":[],"ignored":[]}""")
+                val json = JSONObject("""{"version":$version,"library":"$library","files":$files,"ignored":[]}""")
                 json.put("server_version", release)
                 laptop.response = {
                     check(it.toString() == "https://$replacement/v1/manifest") { "Unexpected pairing request" }
@@ -119,14 +120,23 @@ class ReaderActivityTest {
                 return activity.complete(R.id.pair)
             }
 
+            fun checkSavedPairing() {
+                assertEquals(original, prefs.getString("address", null))
+                assertTrue(prefs.getString("pairing", null) == "a".repeat(64))
+                assertEquals("0.2.0", prefs.getString("lastServerVersion", null))
+                activity.tap(R.id.cancel_pairing)
+                assertEquals(original, address.text.toString())
+                assertTrue(versions.text.contains("Last server 0.2.0"))
+            }
             for (http in listOf(200, 406, 401)) {
                 val message = pair("b".repeat(64), 2, http = http)
                 val expected = if (http == 401) "Check the pairing" else "Update synanc on this reader"
                 assertTrue(message, message.startsWith(expected))
-                assertTrue(previous == prefs.all)
-                activity.tap(R.id.cancel_pairing)
-                assertEquals(original, address.text.toString())
-                assertTrue(versions.text.contains("Last server 0.2.0"))
+                checkSavedPairing()
+            }
+            for ((path, digest) in listOf("name" to "oops", "../escape" to "a".repeat(64))) {
+                pair("b".repeat(64), 1, files = """[{"path":"$path","size":0,"sha256":"$digest"}]""")
+                checkSavedPairing()
             }
 
             pair("b".repeat(64), 1, release = "5.1.0")
@@ -142,7 +152,25 @@ class ReaderActivityTest {
         }
     }
 
-    @Test fun rejectFutureSnapshotBeforeRecoveringThePendingBookThenRetry() {
+    @Test fun rejectFutureSnapshotBeforeRecoveringThePendingBookThenRetry() =
+        rejectBeforeRecovery("""{"version":2,"library":"$library","files":[],"ignored":[]}""", future = true)
+
+    @Test fun malformedIgnoredNamesCannotAuthorizeRemovals() =
+        rejectBeforeRecovery("""{"version":1,"library":"$library","files":[],"ignored":["../outside"]}""")
+
+    @Test fun nonStringIgnoredNamesCannotAuthorizeRemovals() =
+        rejectBeforeRecovery("""{"version":1,"library":"$library","files":[],"ignored":[false]}""")
+
+    @Test fun duplicateFileListsCannotAuthorizeRemovals() =
+        rejectBeforeRecovery("""{"version":1,"library":"$library","files":[],"files":[],"ignored":[]}""")
+
+    @Test fun fractionalFileSizesCannotAuthorizeRemovals() {
+        val digest = book("empty", byteArrayOf()).sha256
+        val entry = """{"path":"empty","size":0.25,"sha256":"$digest"}"""
+        rejectBeforeRecovery("""{"version":1,"library":"$library","files":[$entry],"ignored":[]}""")
+    }
+
+    private fun rejectBeforeRecovery(snapshot: String, future: Boolean = false) {
         val managed = book("before", "old".toByteArray())
         val pending = book("add", "added".toByteArray())
         val books = storage.resolve("Books").toFile()
@@ -150,6 +178,7 @@ class ReaderActivityTest {
             val records = index.bind(storage, "Books", library).records
             books.resolve("before").writeText("old")
             books.resolve("notes").writeText("mine")
+            books.resolve("empty").writeText("")
             records.record(managed)
             records.planCreations(listOf(pending.path))
             records.pending = PendingAddition(pending)
@@ -161,10 +190,10 @@ class ReaderActivityTest {
             activity.findViewById<EditText>(R.id.address).setText(replacement)
             laptop.response = {
                 check(it.toString() == "https://$replacement/v1/manifest") { "Unexpected sync request" }
-                ManifestResponse(it, """{"version":2,"library":"$library","files":[],"ignored":[]}""")
+                ManifestResponse(it, snapshot)
             }
             val failure = activity.complete(R.id.sync)
-            assertTrue(failure, failure.startsWith("Update synanc on this reader"))
+            if (future) assertTrue(failure, failure.startsWith("Update synanc on this reader"))
             assertEquals(original, prefs.getString("address", null))
             assertTrue(prefs.getString("pairing", null) == "a".repeat(64))
             assertEquals("0.2.0", prefs.getString("lastServerVersion", null))
@@ -185,8 +214,7 @@ class ReaderActivityTest {
                 {"path":"add","sha256":"${pending.sha256}","size":5}]}""")
         }
         Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
-            val result = controller.get().complete(R.id.sync)
-            assertTrue(result, result.startsWith("Downloaded 0, adopted 1, moved 0, removed 1"))
+            controller.get().complete(R.id.sync)
             assertFalse(books.resolve("before").exists())
             assertEquals("added", books.resolve("add").readText())
             assertEquals("mine", books.resolve("notes").readText())

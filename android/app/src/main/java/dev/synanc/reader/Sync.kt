@@ -128,14 +128,34 @@ private class ManifestPaths(
     }
 }
 
-private fun validatePaths(manifest: Manifest, stage: Path, key: (String) -> String): ManifestPaths {
+// Pairing has no destination yet. Check the wire names before saving a
+// connection, then apply the destination's own collision rules at sync time.
+internal fun Manifest.validate() {
+    validatePaths(this, null) { it }
+}
+
+private fun validatePaths(manifest: Manifest, stage: Path?, key: (String) -> String): ManifestPaths {
+    val reserved = stage?.let { key(it.fileName.toString()) }
+    fun partsOf(path: String): List<String> {
+        require(Normalizer.isNormalized(path, Normalizer.Form.NFC) &&
+            (!path.any { it.isSurrogate() } || Charsets.UTF_8.newEncoder().canEncode(path))) {
+            "Expected an NFC Unicode path"
+        }
+        val parts = components(path)
+        require(key(parts.first()) != reserved) { "Reserved staging directory" }
+        return parts
+    }
+
     val names = HashMap<String, String>()
     val files = HashMap<String, String>()
     val directories = HashSet<String>()
-    val ignored = manifest.ignored.mapTo(HashSet(), key)
+    val ignored = HashSet<String>()
+    for (path in manifest.ignored) {
+        partsOf(path)
+        ignored.add(key(path))
+    }
     for (book in manifest.files) {
-        val parts = components(book.path)
-        require(key(parts.first()) != key(stage.fileName.toString())) { "Reserved staging directory" }
+        val parts = partsOf(book.path)
         require(book.size >= 0 && digestPattern.matches(book.sha256)) { "Invalid entry for ${book.path}" }
         var prefix = ""
         for (part in parts) {

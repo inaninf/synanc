@@ -4,9 +4,10 @@ plugins {
 }
 
 dependencies {
+    implementation("com.google.code.gson:gson:2.15.0")
+
     testImplementation("junit:junit:4.13.2")
     testImplementation("com.google.jimfs:jimfs:1.3.2")
-    testImplementation("org.json:json:20240303")
     testImplementation("org.robolectric:robolectric:4.18")
 }
 
