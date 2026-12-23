@@ -78,6 +78,7 @@ android {
     namespace = "dev.synanc.reader"
     compileSdk = 35
     buildFeatures.buildConfig = true
+    testOptions.unitTests.isIncludeAndroidResources = true
 
     defaultConfig {
         applicationId = "dev.synanc.reader"

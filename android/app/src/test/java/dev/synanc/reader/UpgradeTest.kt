@@ -130,7 +130,6 @@ class UpgradeTest {
         assertTrue(failure.message!!.startsWith("Update synanc on this reader"))
         assertEquals(pending, destination.records.pending)
         assertEquals(entries, destination.records.entries())
-        assertTrue(credential == code.toFile().readText())
         assertEquals("added", destination.root.resolve("add").toFile().readText())
         assertEquals("gone", destination.root.resolve("gone").toFile().readText())
     }

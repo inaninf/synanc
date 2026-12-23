@@ -1,0 +1,201 @@
+package dev.synanc.reader
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.os.Environment
+import android.os.Looper
+import android.os.Process
+import android.os.storage.StorageManager
+import android.view.View
+import android.widget.EditText
+import android.widget.TextView
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowEnvironment
+import org.robolectric.shadows.ShadowNetwork
+import org.robolectric.shadows.ShadowNetworkCapabilities
+import org.robolectric.shadows.ShadowNetworkInfo
+import org.robolectric.shadows.StorageVolumeBuilder
+import java.net.Proxy
+import java.net.URL
+import java.net.URLConnection
+import java.nio.file.Path
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], shadows = [ReaderActivityTest.LaptopNetwork::class])
+class ReaderActivityTest {
+    private val context = RuntimeEnvironment.getApplication()
+    private val prefs = context.getSharedPreferences("reader", Context.MODE_PRIVATE)
+    private val library = "0".repeat(32)
+    private val original = "127.0.0.1:18787"
+    private val replacement = "127.0.0.1:18788"
+    private lateinit var storage: Path
+    private lateinit var laptop: LaptopNetwork
+
+    @Implements(Network::class)
+    class LaptopNetwork : ShadowNetwork() {
+        lateinit var response: (URL) -> URLConnection
+
+        @Implementation
+        fun openConnection(url: URL, proxy: Proxy): URLConnection {
+            check(proxy == Proxy.NO_PROXY) { "Unexpected proxy" }
+            return response(url)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    @Before fun prepareReader() {
+        val folder = ShadowEnvironment.addExternalDir("reader")
+        storage = folder.toPath().toRealPath()
+        val volume = StorageVolumeBuilder(
+            "test", folder, "Reader", Process.myUserHandle(), Environment.MEDIA_MOUNTED,
+        ).setIsPrimary(true).build()
+        shadowOf(context.getSystemService(StorageManager::class.java)).addStorageVolume(volume)
+        val manager = context.getSystemService(ConnectivityManager::class.java)
+        // Replace any default network created before this test's Network shadow was installed.
+        val info = ShadowNetworkInfo.newInstance(
+            android.net.NetworkInfo.DetailedState.CONNECTED, ConnectivityManager.TYPE_WIFI,
+            0, true, android.net.NetworkInfo.State.CONNECTED,
+        )
+        shadowOf(manager).setActiveNetworkInfo(info)
+        val network = requireNotNull(manager.activeNetwork)
+        val wifi = ShadowNetworkCapabilities.newInstance()
+        shadowOf(wifi).addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+        shadowOf(manager).setNetworkCapabilities(network, wifi)
+        laptop = Shadow.extract(network)
+        prefs.edit().putString("address", original).putString("pairing", "a".repeat(64))
+            .putString("lastServerVersion", "0.2.0").commit()
+    }
+
+    private fun MainActivity.tap(id: Int) {
+        val button = findViewById<View>(id)
+        assertTrue(button.isShown && button.isEnabled)
+        assertTrue(button.performClick())
+    }
+
+    private fun MainActivity.complete(id: Int): String {
+        tap(id)
+        // The real worker posts the result and re-enables the address field on the UI thread.
+        val address = findViewById<EditText>(R.id.address)
+        val status = findViewById<TextView>(R.id.status)
+        repeat(1000) {
+            shadowOf(Looper.getMainLooper()).idle()
+            if (address.isEnabled) return status.text.toString()
+            Thread.sleep(10)
+        }
+        error("Reader did not finish: ${status.text}")
+    }
+
+    @Test fun onlyCompatibleManifestsCanReplaceAnExistingPairing() {
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
+            val activity = controller.get()
+            val address = activity.findViewById<EditText>(R.id.address)
+            val versions = activity.findViewById<TextView>(R.id.versions)
+            val previous = prefs.all
+            fun pair(credential: String, version: Int, release: String? = null, http: Int = 200): String {
+                activity.tap(R.id.change_method)
+                activity.tap(R.id.change_method)
+                address.setText(replacement)
+                activity.findViewById<EditText>(R.id.pairing).setText(credential)
+                val json = JSONObject("""{"version":$version,"library":"$library","files":[],"ignored":[]}""")
+                json.put("server_version", release)
+                laptop.response = {
+                    check(it.toString() == "https://$replacement/v1/manifest") { "Unexpected pairing request" }
+                    ManifestResponse(it, json.toString(), http, if (http == 200) null else "2")
+                }
+                return activity.complete(R.id.pair)
+            }
+
+            for (http in listOf(200, 406, 401)) {
+                val message = pair("b".repeat(64), 2, http = http)
+                val expected = if (http == 401) "Check the pairing" else "Update synanc on this reader"
+                assertTrue(message, message.startsWith(expected))
+                assertTrue(previous == prefs.all)
+                activity.tap(R.id.cancel_pairing)
+                assertEquals(original, address.text.toString())
+                assertTrue(versions.text.contains("Last server 0.2.0"))
+            }
+
+            pair("b".repeat(64), 1, release = "5.1.0")
+            assertEquals(replacement, prefs.getString("address", null))
+            assertTrue(prefs.getString("pairing", null) == "b".repeat(64))
+            assertEquals("5.1.0", prefs.getString("lastServerVersion", null))
+            assertTrue(versions.text.contains("Last server 5.1.0"))
+
+            pair("c".repeat(64), 1)
+            assertTrue(prefs.getString("pairing", null) == "c".repeat(64))
+            assertFalse(prefs.contains("lastServerVersion"))
+            assertFalse(versions.text.contains("Last server"))
+        }
+    }
+
+    @Test fun rejectFutureSnapshotBeforeRecoveringThePendingBookThenRetry() {
+        val managed = book("before", "old".toByteArray())
+        val pending = book("add", "added".toByteArray())
+        val books = storage.resolve("Books").toFile()
+        Index(context).use { index ->
+            val records = index.bind(storage, "Books", library).records
+            books.resolve("before").writeText("old")
+            books.resolve("notes").writeText("mine")
+            records.record(managed)
+            records.planCreations(listOf(pending.path))
+            records.pending = PendingAddition(pending)
+            books.resolve("add").writeText("added")
+        }
+
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
+            val activity = controller.get()
+            activity.findViewById<EditText>(R.id.address).setText(replacement)
+            laptop.response = {
+                check(it.toString() == "https://$replacement/v1/manifest") { "Unexpected sync request" }
+                ManifestResponse(it, """{"version":2,"library":"$library","files":[],"ignored":[]}""")
+            }
+            val failure = activity.complete(R.id.sync)
+            assertTrue(failure, failure.startsWith("Update synanc on this reader"))
+            assertEquals(original, prefs.getString("address", null))
+            assertTrue(prefs.getString("pairing", null) == "a".repeat(64))
+            assertEquals("0.2.0", prefs.getString("lastServerVersion", null))
+            assertEquals("old", books.resolve("before").readText())
+            assertEquals("added", books.resolve("add").readText())
+            assertEquals("mine", books.resolve("notes").readText())
+            Index(context).use { index ->
+                val records = index.bind(storage, "Books", library).records
+                assertEquals(PendingAddition(pending), records.pending)
+                assertEquals(setOf(pending.path), records.plannedCreations())
+                assertEquals(mapOf(managed.path to managed.sha256), records.entries())
+            }
+        }
+
+        laptop.response = {
+            check(it.toString() == "https://$original/v1/manifest") { "Lost the previous laptop address" }
+            ManifestResponse(it, """{"version":1,"library":"$library","ignored":[],"files":[
+                {"path":"add","sha256":"${pending.sha256}","size":5}]}""")
+        }
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
+            val result = controller.get().complete(R.id.sync)
+            assertTrue(result, result.startsWith("Downloaded 0, adopted 1, moved 0, removed 1"))
+            assertFalse(books.resolve("before").exists())
+            assertEquals("added", books.resolve("add").readText())
+            assertEquals("mine", books.resolve("notes").readText())
+            Index(context).use { index ->
+                val records = index.bind(storage, "Books", library).records
+                assertNull(records.pending)
+                assertTrue(records.plannedCreations().isEmpty())
+                assertEquals(mapOf(pending.path to pending.sha256), records.entries())
+            }
+        }
+    }
+}
