@@ -46,12 +46,15 @@ class UpgradeTest {
         assumeNotNull(exe)
         val phase = System.getenv("SYNANC_UPGRADE_PHASE")?.let(Phase::valueOf)
         val dir = workspace(phase, System.getenv("SYNANC_UPGRADE_DIR"))
-        for (step in phase?.let { listOf(it) } ?: Phase.entries) {
-            runPhase(dir, requireNotNull(exe), step)
+        for (first in listOf("add", "edit")) {
+            val scenario = Files.createDirectories(dir.resolve("$first-first"))
+            for (step in phase?.let { listOf(it) } ?: Phase.entries) {
+                runPhase(scenario, requireNotNull(exe), step, first)
+            }
         }
     }
 
-    private fun runPhase(dir: Path, exe: String, phase: Phase) {
+    private fun runPhase(dir: Path, exe: String, phase: Phase, first: String) {
         val source = Files.createDirectories(dir.resolve("source"))
         val volume = Files.createDirectories(dir.resolve("volume"))
         val books = volume.resolve("Books")
@@ -91,15 +94,21 @@ class UpgradeTest {
                         val counts = destination.synchronize(manifest, false, remote::blob, {}, {})
                         assertEquals(Counts(downloaded = 4), counts)
                     }
-                    Phase.INTERRUPT -> interrupt(destination, manifest, remote)
+                    Phase.INTERRUPT -> {
+                        val files = manifest.files.sortedBy { it.path != first }
+                        interrupt(destination, manifest.copy(files = files), remote)
+                    }
                     Phase.RESUME -> {
                         rejectIncompatible(server, code, manifest.library, destination)
-                        val counts = destination.synchronize(manifest, false, {
-                            assertEquals("edit", it.path)
+                        val edited = books.resolve("edit").toFile().readText() == "changed"
+                        val downloads = mutableListOf<String>()
+                        destination.synchronize(manifest, false, {
+                            downloads.add(it.path)
                             remote.blob(it)
                         }, {}, {})
-                        assertEquals(Counts(downloaded = 1, adopted = 1, removed = 1, moved = 1), counts)
+                        assertEquals(if (edited) emptyList() else listOf("edit"), downloads)
                         assertNull(destination.records.pending)
+                        assertTrue(destination.records.plannedCreations().isEmpty())
                         assertEquals("changed", books.resolve("edit").toFile().readText())
                         assertEquals("added", books.resolve("add").toFile().readText())
                         assertFalse(Files.exists(books.resolve("gone")))
@@ -107,7 +116,9 @@ class UpgradeTest {
                         assertEquals("move", books.resolve("new/moved").toFile().readText())
                         assertEquals("keep", books.resolve("keep").toFile().readText())
                         assertEquals("mine", books.resolve("notes").toFile().readText())
-                        assertEquals(setOf("edit", "add", "new/moved"), destination.records.entries().keys)
+                        val expected = manifest.files.associate { it.path to it.sha256 }
+                        assertEquals(setOf("edit", "add", "new/moved"), expected.keys)
+                        assertEquals(expected, destination.records.entries())
                     }
                 }
             }
@@ -137,8 +148,8 @@ class UpgradeTest {
     private fun interrupt(destination: Destination, manifest: Manifest, remote: Remote) {
         val records = object : Records by destination.records {
             override fun record(book: Book) {
-                assertEquals("add", book.path)
-                throw IOException("interrupted after publication")
+                if (book.path == "add") throw IOException("interrupted after publication")
+                destination.records.record(book)
             }
         }
         val interrupted = Destination(destination.root, destination.stage, records)
@@ -146,7 +157,8 @@ class UpgradeTest {
             interrupted.synchronize(manifest, false, remote::blob, {}, {})
         }
         assertEquals("interrupted after publication", failure.message)
-        assertNotNull(records.pending)
+        assertEquals(PendingAddition(manifest.files.single { it.path == "add" }), records.pending)
+        assertFalse("add" in records.entries())
         assertEquals("added", destination.root.resolve("add").toFile().readText())
         assertEquals("gone", destination.root.resolve("gone").toFile().readText())
     }
