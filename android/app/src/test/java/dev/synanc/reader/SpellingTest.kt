@@ -143,6 +143,20 @@ class SpellingTest {
         }
     }
 
+    @Test fun finishingARemovalDoesNotBlockAnAlreadyInstalledDistinctSpelling() = onCard { card ->
+        val source = "Stra\u00dfe"
+        val other = "Strasse"
+        card.sync(source, "old")
+        card.openIndex { destination ->
+            Files.write(destination.root.resolve(other), "new".toByteArray())
+            destination.records.record(book(other, "new".toByteArray()))
+            destination.records.pending = PendingRemoval(source)
+            Files.move(destination.root.resolve(source), destination.retired)
+        }
+        card.sync(other, "new")
+        assertFalse(Files.exists(card.resolve("Books/$source")))
+    }
+
     @Test fun aPlannedCreationCannotClaimAnUnrelatedFileUnderAnotherSpelling() = onCard { card ->
         card.openIndex { it.records.planCreations(listOf("Book")) }
         val note = Files.write(card.resolve("Books/Book"), "mine".toByteArray())

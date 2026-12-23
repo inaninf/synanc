@@ -250,17 +250,19 @@ private class InstallPlan(private val destination: Destination, private val path
     // restored it and relinquish any other claims left by an older index.
     fun protectVacatedName(path: String) {
         val key = paths.key(path)
-        paths.files[key]?.let { requested ->
+        fun couldBeSameName(name: String): Boolean {
+            if (name == path) return true
+            val candidate = recoveryPath(name) ?: return true
+            if (attributes(candidate) == null) return true
+            val original = recoveryPath(path) ?: return false
+            return sameRegularFile(original, candidate)
+        }
+        paths.files[key]?.takeIf(::couldBeSameName)?.let { requested ->
             requireVacant(destination.resolveBook(requested))
             reserve(requested)
         }
         for (alias in records.entries().keys) {
-            if (alias == path || paths.key(alias) != key) continue
-            val other = recoveryPath(alias)
-            val original = recoveryPath(path)
-            if (other == null || attributes(other) == null || (original != null && sameRegularFile(other, original))) {
-                records.forget(alias)
-            }
+            if (alias != path && paths.key(alias) == key && couldBeSameName(alias)) records.forget(alias)
         }
     }
 
