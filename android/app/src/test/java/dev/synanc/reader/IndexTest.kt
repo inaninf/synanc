@@ -70,21 +70,24 @@ class IndexTest {
         }
     }
 
-    @Test fun retryRepairsTheOldEditionAfterAnInterruptedRecheckAndLaptopRollback() {
+    @Test fun retryRepairsTheOldEditionAfterAnInterruptedSyncAndLaptopRollback() {
         val original = mapOf("book" to "good")
         val changes = listOf(book("book", "next".toByteArray()), book("moved", "good".toByteArray()))
-        for (change in changes) for (missing in listOf(true, false)) {
-            val folder = "${change.path}-$missing"
+        val repairs = listOf(null to false, null to true, "oops" to true)
+        for (change in changes) for ((local, recheck) in repairs) {
+            val folder = "${change.path}-$local-$recheck"
             sync(folder, original)
             val path = volume.resolve(folder).resolve("book")
-            if (missing) Files.delete(path) else path.toFile().writeText("oops")
+            if (local == null) Files.delete(path) else path.toFile().writeText(local)
 
             Index(RuntimeEnvironment.getApplication()).use { index ->
                 val destination = index.bind(volume, folder, "original")
                 val manifest = Manifest("original", listOf(change), emptySet())
-                assertThrows(IOException::class.java) {
-                    destination.synchronize(manifest, true, { throw IOException("offline") }, {}, {})
+                val offline = IOException("offline")
+                val failure = assertThrows(IOException::class.java) {
+                    destination.synchronize(manifest, recheck, { throw offline }, {}, {})
                 }
+                assertSame(offline, failure)
             }
 
             assertEquals(folder, Counts(downloaded = 1), sync(folder, original))

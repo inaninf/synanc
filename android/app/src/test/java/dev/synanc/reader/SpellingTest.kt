@@ -124,6 +124,25 @@ class SpellingTest {
         }
     }
 
+    @Test fun recoveryKeepsOwnershipOfADistinctFileWithTheSameCaseKey() = onCard { card ->
+        val source = "Stra\u00dfe"
+        val other = "Strasse"
+        card.sync(source, "old")
+        card.openIndex { destination ->
+            Files.write(destination.root.resolve(other), "other".toByteArray())
+            destination.records.record(book(other, "other".toByteArray()))
+            destination.records.pending = PendingRemoval(source)
+            Files.move(destination.root.resolve(source), destination.retired)
+            Files.write(destination.root.resolve(source), "mine".toByteArray())
+        }
+        card.openIndex { destination ->
+            destination.synchronize(Manifest("library", emptyList(), emptySet()), false,
+                { error("unexpected download") }, {}, {})
+            assertEquals("mine", destination.root.resolve(source).readText())
+            assertFalse(Files.exists(destination.root.resolve(other)))
+        }
+    }
+
     @Test fun aPlannedCreationCannotClaimAnUnrelatedFileUnderAnotherSpelling() = onCard { card ->
         card.openIndex { it.records.planCreations(listOf("Book")) }
         val note = Files.write(card.resolve("Books/Book"), "mine".toByteArray())
