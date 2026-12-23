@@ -349,9 +349,7 @@ async fn run_server(config: service::Settings, state: PathBuf, startup: Startup)
     let service = Service {
         catalog: Mutex::new(library.catalog),
         identity: Mutex::new(library.identity),
-        versions: ready
-            .as_ref()
-            .and_then(|_| service::LiveVersions::start(&state)),
+        versions: ready.as_ref().map(|_| service::LiveVersions::start(&state)),
         _server_lock: library.lock,
     };
     serve(listener, identity.tls, service).await

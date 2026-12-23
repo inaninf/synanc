@@ -6,7 +6,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::fs::{File, TryLockError};
 use std::io::{Seek, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 const RECORD: &str = "versions.lock";
@@ -19,33 +19,23 @@ pub struct Versions {
 }
 
 pub struct LiveVersions {
-    record: Mutex<VersionRecord>,
+    path: PathBuf,
+    record: Mutex<Option<VersionRecord>>,
 }
 
 struct VersionRecord {
     file: File,
-    saved: Option<Versions>,
+    saved: Versions,
 }
 
 impl LiveVersions {
-    pub fn start(state: &Path) -> Option<Self> {
-        Self::open(state)
-            .map_err(|error| {
-                eprintln!("Version details unavailable: {error}");
-            })
-            .ok()
-    }
-
-    fn open(state: &Path) -> Result<Self> {
-        let mut file = open_private_file(&state.join(RECORD))?;
-        file.try_lock()?;
-        let versions = write(&mut file, None)?;
-        Ok(Self {
-            record: Mutex::new(VersionRecord {
-                file,
-                saved: Some(versions),
-            }),
-        })
+    pub fn start(state: &Path) -> Self {
+        let live = Self {
+            path: state.join(RECORD),
+            record: Mutex::new(None),
+        };
+        live.observe(None);
+        live
     }
 
     // Never use self-reported build numbers for authorization or compatibility.
@@ -58,14 +48,16 @@ impl LiveVersions {
         let Ok(mut record) = self.record.lock() else {
             return;
         };
-        if let Some(saved) = &record.saved
-            && saved.reader.as_deref() == reader
+        if let Some(current) = record.as_ref()
+            && current.saved.reader.as_deref() == reader
         {
             return;
         }
-        // A failed write may have truncated the previous record. Retry even if that reader returns.
-        record.saved = write(&mut record.file, reader)
-            .inspect_err(|error| eprintln!("Could not report reader version: {error}"))
+        // Drop the lock on failure so stale bytes are never presented as a live
+        // report. The next observation retries, even if startup was the failed write.
+        let file = record.take().map(|current| current.file);
+        *record = write(&self.path, file, reader)
+            .inspect_err(|error| eprintln!("Version details unavailable: {error}"))
             .ok();
     }
 
@@ -80,7 +72,15 @@ impl LiveVersions {
     }
 }
 
-fn write(file: &mut File, reader: Option<&str>) -> Result<Versions> {
+fn write(path: &Path, file: Option<File>, reader: Option<&str>) -> Result<VersionRecord> {
+    let mut file = match file {
+        Some(file) => file,
+        None => {
+            let file = open_private_file(path)?;
+            file.try_lock()?;
+            file
+        }
+    };
     let versions = Versions {
         server: env!("CARGO_PKG_VERSION").to_owned(),
         protocol: synanc::SYNC_PROTOCOL,
@@ -90,7 +90,10 @@ fn write(file: &mut File, reader: Option<&str>) -> Result<Versions> {
     file.rewind()?;
     file.set_len(0)?;
     file.write_all(&bytes)?;
-    Ok(versions)
+    Ok(VersionRecord {
+        file,
+        saved: versions,
+    })
 }
 
 #[cfg(test)]
@@ -98,11 +101,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn retry_startup_even_when_the_next_reader_has_no_version() -> Result<()> {
+        let _guard = crate::TEST_DESCRIPTORS.blocking_lock();
+        let dir = tempfile::tempdir()?;
+        let path = dir.path();
+        let earlier = LiveVersions::start(path);
+        earlier.observe(Some("1.2.0"));
+        assert!(LiveVersions::read(path).unwrap().reader.is_some());
+
+        let current = LiveVersions::start(path);
+        drop(earlier);
+        assert!(LiveVersions::read(path).is_none());
+
+        current.observe(None);
+        assert_eq!(LiveVersions::read(path).unwrap().reader, None);
+        Ok(())
+    }
+
+    #[test]
     fn retry_reader_reports_after_a_failed_rewrite() -> Result<()> {
         let _guard = crate::TEST_DESCRIPTORS.blocking_lock();
         let dir = tempfile::tempdir()?;
         let path = dir.path();
-        let live = LiveVersions::open(path)?;
+        let live = LiveVersions::start(path);
         let read = || LiveVersions::read(path).unwrap().reader;
         for (retry, truncated) in [
             (Some("1.2.1"), false),
@@ -113,25 +134,26 @@ mod tests {
             live.observe(Some("1.2.0"));
             assert_eq!(read().as_deref(), Some("1.2.0"));
 
-            // Keep the lock while making the next rewrite fail on a read-only descriptor.
+            // Simulate a write failure. The next report must reopen the file even
+            // if some valid bytes survived or the previous reader returns.
             let read_only = File::open(path.join(RECORD))?;
-            let original = std::mem::replace(&mut live.record.lock().unwrap().file, read_only);
+            let mut record = live.record.lock().unwrap();
+            record.as_mut().unwrap().file = read_only;
+            drop(record);
             live.observe(Some("1.2.1"));
-            assert_eq!(read().as_deref(), Some("1.2.0"));
+            assert!(LiveVersions::read(path).is_none());
             if truncated {
-                // A later failure can leave the file empty, invalidating the previous value too.
-                original.set_len(0)?;
-                assert!(LiveVersions::read(path).is_none());
+                File::create(path.join(RECORD))?;
             }
-            live.record.lock().unwrap().file = original;
 
             live.observe(retry);
             assert_eq!(read().as_deref(), retry);
 
             // Once saved, repeated observations should leave the file untouched.
-            live.record.lock().unwrap().file.rewind()?;
+            let file = File::options().write(true).open(path.join(RECORD))?;
+            file.set_modified(std::time::UNIX_EPOCH)?;
             live.observe(retry);
-            assert_eq!(live.record.lock().unwrap().file.stream_position()?, 0);
+            assert_eq!(file.metadata()?.modified()?, std::time::UNIX_EPOCH);
         }
         Ok(())
     }
@@ -141,7 +163,7 @@ mod tests {
         let _guard = crate::TEST_DESCRIPTORS.blocking_lock();
         let dir = tempfile::tempdir()?;
         let path = dir.path();
-        let live = LiveVersions::open(path)?;
+        let live = LiveVersions::start(path);
         let read = || LiveVersions::read(path).unwrap();
         assert_eq!(read().server, env!("CARGO_PKG_VERSION"));
         assert_eq!(read().protocol, 1);

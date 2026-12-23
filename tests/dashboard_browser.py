@@ -133,26 +133,43 @@ def check():
     state = Path(".local/state/synanc").resolve()
     # Keep Python's ignored SIGXFSZ so the service gets a write error. A redirected log
     # would also hit the file size limit, so keep the server's diagnostics off disk.
-    server = subprocess.Popen(
-        [state / "server", "run-service", state], restore_signals=False, stderr=subprocess.DEVNULL,
-    )
+    command = [state / "server", "run-service", state]
+    server = subprocess.Popen(command, restore_signals=False, stderr=subprocess.DEVNULL)
     browser.wait("el('state').textContent === 'Ready' && el('start').hidden")
     browser.click("help")
     browser.wait("!el('versions').hidden && el('versions').textContent.includes('Sync v1')")
     # The manifest must still succeed if the diagnostic write fails after truncation.
     record = state / "versions.lock"
-    assert record.stat().st_size > 0
+    initial_size = record.stat().st_size
     limits = resource.prlimit(server.pid, resource.RLIMIT_FSIZE)
     try:
         resource.prlimit(server.pid, resource.RLIMIT_FSIZE, (0, limits[1]))
         version = request_manifest()
-        assert record.stat().st_size == 0
+        browser.wait("el('versions').hidden")
     finally:
         resource.prlimit(server.pid, resource.RLIMIT_FSIZE, limits)
 
     assert request_manifest() == version
     browser.wait("el('versions').textContent.includes('Last reader 4.7.2')")
     assert browser.js("return el('versions').textContent").startswith(f"Server {version} ")
+
+    # Restart with room for the ready record but not the initial version report.
+    server.terminate()
+    server.wait(timeout=5)
+    browser.wait("el('state').textContent === 'Not ready'")
+    assert 0 < (state / "ready.lock").stat().st_size < initial_size
+
+    def limit_startup_write():
+        resource.setrlimit(resource.RLIMIT_FSIZE, (initial_size - 1, limits[1]))
+
+    server = subprocess.Popen(
+        command, restore_signals=False, stderr=subprocess.DEVNULL, preexec_fn=limit_startup_write,
+    )
+    browser.wait("el('state').textContent === 'Ready' && el('versions').hidden")
+    assert request_manifest() == version
+    resource.prlimit(server.pid, resource.RLIMIT_FSIZE, limits)
+    assert request_manifest() == version
+    browser.wait("!el('versions').hidden && el('versions').textContent.includes('Last reader 4.7.2')")
     browser.click("done")
     browser.click("pair")
     browser.wait("el('pairing').open")
