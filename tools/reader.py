@@ -1,6 +1,7 @@
 """Build signed synanc reader releases using a local, encrypted Android keystore."""
 
 import argparse
+from contextlib import ExitStack
 from dataclasses import dataclass
 from hashlib import sha256
 import json
@@ -12,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 
-from tools.adb import Device, is_wireless
+from tools.adb import Device
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = "dev.synanc.reader"
@@ -168,9 +169,7 @@ def install_release(device, release, update, user):
                 raise RuntimeError(f"Build {code} is installed with different contents. Increase versionCode.")
 
     # Android enforces the signature and downgrade checks again during replacement.
-    result = device.adb("install", "-r" if update else "-R", "--user", user, str(release.apk))
-    if "Success" not in result.splitlines():
-        raise RuntimeError(f"Reader installation failed. {result}")
+    device.install(release.apk, user, replace=update)
     after = installed_reader(device, user)
     if not after or after[1] != release.code:
         raise RuntimeError("Android reported success but the installed reader version could not be verified.")
@@ -198,17 +197,16 @@ def main():
         create_key(signing_key())
         return
 
-    update = args.action == "update"
-    if args.action != "apk":
-        device = Device(args.serial)
-        if is_wireless(device.serial):
-            device.adb("connect", device.serial, timeout=20)
-        user = device.current_user()
-        check_target(device, user, update)
+    with ExitStack() as stack:
+        if args.action != "apk":
+            device = stack.enter_context(Device(args.serial).session(connect=True))
+            user = device.current_user()
+            update = args.action == "update"
+            check_target(device, user, update)
 
-    target = ROOT / "target"
-    target.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=target) as work:
+        target = ROOT / "target"
+        target.mkdir(exist_ok=True)
+        work = stack.enter_context(tempfile.TemporaryDirectory(dir=target))
         release = build_release(Path(work), args.offline)
         print(f"Verified reader {release.version} (build {release.code}), signer SHA-256 {release.signer}")
         if args.action == "apk":

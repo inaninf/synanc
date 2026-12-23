@@ -33,15 +33,11 @@ class Device(AndroidDevice):
         if self.adb("shell", "pm", "path", "--user", user, PACKAGE, missing_ok=True):
             raise RuntimeError(f"{PACKAGE} already exists. Refusing to replace it.")
         # -R rejects a replacement even if a second invocation raced the preflight.
-        result = self.adb("install", "-R", "--user", user, str(APK))
-        if "Success" not in result:
-            raise RuntimeError(f"Probe installation failed. {result}")
+        self.install(APK, user, replace=False)
         try:
             yield user
         finally:
-            result = self.adb("shell", "pm", "uninstall", "--user", user, PACKAGE)
-            if "Success" not in result:
-                raise RuntimeError(f"Could not remove {PACKAGE}. {result}")
+            self.uninstall(PACKAGE, user)
 
     @contextmanager
     def tunnel(self, port):
@@ -175,7 +171,7 @@ def run(args):
         raise RuntimeError("Build the release server and assembleProbe first")
     device = Device(args.emulator or args.wireless)
     host = str(args.wifi_host or "127.0.0.1")
-    with tempfile.TemporaryDirectory(prefix="synanc-") as directory, ExitStack() as stack:
+    with tempfile.TemporaryDirectory(prefix="synanc-") as directory, device.session(), ExitStack() as stack:
         root = Path(directory)
         library = root / "source"
         for i in range(args.books):

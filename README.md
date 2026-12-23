@@ -163,14 +163,16 @@ command with the current address. There is no need to run `just apk` first.
 just update-reader 192.168.1.20:37123
 ```
 
-Both commands connect to that address, check the current Android user, build, sign
-and verify the installed APK. Turn off wireless debugging when done. For testing, an
-explicit running emulator serial such as `emulator-5554` also works.
+Both commands keep an ADB shell open to the selected reader while building and signing.
+Before sending the APK, synanc checks that the original connection is still live and
+the Android user is unchanged. It verifies the installation afterward. Turn off wireless
+debugging when done. For testing, a running emulator serial such as `emulator-5554` also works.
 
 The update checks the installed synanc APK's signature and build number before
 replacing it in place. It keeps the pairing and index. A different signer, a downgrade
 or a changed APK with the same build number stops the update. If the connection drops,
-reconnect and retry. An identical installed APK needs no further action.
+check the reader's current address and run the command again. Synanc won't switch to
+a new connection mid-install. An identical installed APK needs no further action.
 
 ## Pair and sync
 

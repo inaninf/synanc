@@ -1,0 +1,6 @@
+#!/bin/sh
+# Stand in for Android's package manager at the far end of the test shell.
+set -eu
+printf '%s\n' "$*" >> "$RECEIVER/commands"
+cat > "$RECEIVER/received.apk"
+printf '%s\n' "$INSTALL_RESULT"

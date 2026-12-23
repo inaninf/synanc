@@ -5,7 +5,7 @@ import io
 import unittest
 from unittest.mock import Mock, call
 
-from device_sync import Device, PACKAGE, arguments, wait_for_port
+from device_sync import APK, Device, PACKAGE, arguments, wait_for_port
 
 
 class DeviceTest(unittest.TestCase):
@@ -31,9 +31,11 @@ class DeviceTest(unittest.TestCase):
         for responses in (["0"], ["1", "0", "package:/existing.apk"]):
             device = Device("emulator-5554")
             device.adb = Mock(side_effect=responses)
+            device.install = Mock()
             with self.subTest(responses=responses), self.assertRaises(RuntimeError), device.installed():
                 self.fail("installed a probe")
             self.assertEqual(len(responses), device.adb.call_count)
+            device.install.assert_not_called()
 
     def test_failed_tunnel_never_removes_someone_elses_forward(self):
         device = Device("emulator-5554")
@@ -44,13 +46,14 @@ class DeviceTest(unittest.TestCase):
 
     def test_failed_phase_removes_only_its_probe_and_tunnel(self):
         device = Device("emulator-5554")
-        device.adb = Mock(side_effect=["1", "10", "", "Success", "", "", "Success"])
+        device.adb = Mock(side_effect=["1", "10", "", "", ""])
+        device.install = Mock()
+        device.uninstall = Mock()
         with self.assertRaisesRegex(RuntimeError, "interrupted"), device.installed(), device.tunnel(1234):
             raise RuntimeError("interrupted")
-        self.assertEqual(device.adb.call_args_list[-2:], [
-            call("reverse", "--remove", "tcp:1234"),
-            call("shell", "pm", "uninstall", "--user", "10", PACKAGE),
-        ])
+        device.install.assert_called_once_with(APK, "10", replace=False)
+        self.assertEqual(device.adb.call_args_list[-1], call("reverse", "--remove", "tcp:1234"))
+        device.uninstall.assert_called_once_with(PACKAGE, "10")
 
 
 if __name__ == "__main__":
