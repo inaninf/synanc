@@ -33,9 +33,14 @@ def build_server(source, target, options):
 
 
 def run_phase(reader, server, data, phase, options):
-    cases = {"UpgradeTest": "resumePublishedAddition"}
+    cases = [("UpgradeTest", "resumePublishedAddition")]
     if phase == "interrupt":
-        cases["ServerTest"] = "shortCodeDeliversCredentialsForPinnedHttpsOnce"
+        # Only this phase runs with one side upgraded. Also finish real syncs in that pairing.
+        cases.extend([
+            ("ServerTest", "shortCodeDeliversCredentialsForPinnedHttpsOnce"),
+            ("ServerTest", "thousandChangesSurviveAnInterruptedUpdate"),
+            ("ServerTest", "generatedHistoriesOverHttps"),
+        ])
     (data / ".synanc-upgrade-test").write_text(phase.upper())
     env = dict(
         os.environ, SYNANC_TEST_SERVER=str(server),
@@ -43,12 +48,12 @@ def run_phase(reader, server, data, phase, options):
     )
     # The old build does not know about the phase or the preserved files as task inputs.
     command = ["./android/gradlew", "-p", "android", "-q", *options, "testDebugUnitTest", "--rerun"]
-    for suite, method in cases.items():
+    for suite, method in cases:
         command.extend(["--tests", f"*.{suite}.{method}"])
     print(f"{data.name}: {phase}", flush=True)
     subprocess.run(command, check=True, cwd=reader, env=env)
     reports = reader / "android/app/build/test-results/testDebugUnitTest"
-    for suite, method in cases.items():
+    for suite, method in cases:
         report = ElementTree.parse(reports / f"TEST-dev.synanc.reader.{suite}.xml")
         case = report.find(f"testcase[@name='{method}']")
         if case is None or len(case):

@@ -319,9 +319,10 @@ and from the current checkout. Keep that commit in local Git history. Add `--off
 to use cached dependencies. In each upgrade order, it starts with both older builds,
 updates one side, interrupts a sync after publication but before the index commit,
 then updates the other side and resumes. The tests reuse the original credential,
-library, Android SQLite database and destination. Both mixed pairs also exercise
-short-code pairing. Before retry, the reader must reject an incompatible empty
-manifest without losing its pending addition or retiring managed files.
+library, Android SQLite database and destination. Before retry, the reader must reject
+an incompatible empty manifest without losing its pending addition or retiring managed
+files. Each mixed pair also tests short-code pairing, runs generated sync histories
+over HTTPS and completes an interrupted 1,000-file update.
 
 `just test-signing` uses the Android build tools to sign both releases with the same
 disposable encrypted key and verify their signing certificates. It builds in temporary
