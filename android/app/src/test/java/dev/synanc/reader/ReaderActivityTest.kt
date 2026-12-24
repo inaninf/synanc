@@ -1,5 +1,6 @@
 package dev.synanc.reader
 
+import android.app.AppOpsManager
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
@@ -8,6 +9,7 @@ import android.os.Environment
 import android.os.Looper
 import android.os.Process
 import android.os.storage.StorageManager
+import android.provider.Settings
 import android.view.View
 import android.view.View.MeasureSpec
 import android.widget.CheckBox
@@ -110,6 +112,55 @@ class ReaderActivityTest {
             Thread.sleep(10)
         }
         error("Reader did not finish: ${status.text}")
+    }
+
+    @Test fun firstPairingOpensStorageSettingsAndSurvivesThePermissionRoundTrip() {
+        prefs.edit().clear().commit()
+        val card = ShadowEnvironment.addExternalDir("card")
+        val second = StorageVolumeBuilder(
+            "card", card, "SD card", Process.myUserHandle(), Environment.MEDIA_MOUNTED,
+        ).build()
+        shadowOf(context.getSystemService(StorageManager::class.java)).addStorageVolume(second)
+        val ops = shadowOf(context.getSystemService(AppOpsManager::class.java))
+        fun fileAccess(mode: Int) {
+            ops.setMode("android:manage_external_storage", context.applicationInfo.uid, context.packageName, mode)
+        }
+        fileAccess(AppOpsManager.MODE_ERRORED)
+        laptop.response = { url ->
+            ManifestResponse(url, """{"version":1,"library":"$library","ignored":[],"files":[]}""")
+        }
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
+            val activity = controller.get()
+            val action = activity.findViewById<TextView>(R.id.sync)
+            val code = activity.findViewById<EditText>(R.id.pairing)
+            assertFalse(action.isShown)
+            assertFalse(activity.findViewById<View>(R.id.settings).isShown)
+            code.setText("123")
+            assertTrue(activity.complete(R.id.pair).startsWith("Enter all eight digits"))
+            activity.tap(R.id.change_method)
+            assertTrue(code.text.isEmpty())
+            activity.findViewById<EditText>(R.id.address).setText(original)
+            code.setText("a".repeat(64))
+            assertTrue(activity.complete(R.id.pair).startsWith("Paired."))
+            assertTrue(activity.findViewById<View>(R.id.book_settings).isShown)
+            assertFalse(code.isShown)
+            val spinner = activity.findViewById<Spinner>(R.id.volume)
+            assertEquals(0, spinner.selectedItemPosition)
+            spinner.setSelection(2)
+            activity.findViewById<EditText>(R.id.folder).setText("My books")
+            assertEquals("Allow file access", action.text)
+            activity.tap(R.id.sync)
+            assertEquals(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                shadowOf(activity).nextStartedActivity.action)
+            controller.pause().stop()
+            fileAccess(AppOpsManager.MODE_ALLOWED)
+            controller.restart().start().resume()
+            assertEquals("Sync", action.text)
+            assertTrue(activity.complete(R.id.sync).startsWith("Downloaded 0,"))
+            assertEquals("SD card / My books", activity.findViewById<TextView>(R.id.destination_summary).text)
+            assertTrue(card.resolve("My books").isDirectory)
+            assertFalse(storage.resolve("My books").toFile().exists())
+        }
     }
 
     @Test fun overviewFollowsEditsAcrossRecreationWithoutReplacingTheSavedLaptop() {
