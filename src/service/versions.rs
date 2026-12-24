@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use rustix::fs::OFlags;
 use serde::{Deserialize, Serialize};
 use std::fs::{File, TryLockError};
-use std::io::{Seek, Write};
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -180,8 +180,19 @@ impl LiveVersions {
         if !matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)) {
             return None;
         }
-        serde_json::from_reader(file).ok()
+        read_snapshot(file)
     }
+}
+
+fn read_snapshot(mut file: impl Read) -> Option<Versions> {
+    // The writer can replace the contents between reads. Sample the whole small
+    // record in one read and skip this poll if it is incomplete or too large.
+    let mut bytes = [0; 4096];
+    let len = file.read(&mut bytes).ok()?;
+    if len == bytes.len() {
+        return None;
+    }
+    serde_json::from_slice(&bytes[..len]).ok()
 }
 
 fn write(
@@ -217,6 +228,22 @@ fn write(
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn a_poll_cannot_mix_digits_from_consecutive_updates() {
+        let earlier = r#"{"server":"1","protocol":1,"progress":{"received_at":1,"overall_percent":19,
+            "report":{"phase":"files","elapsed_ms":5000,"position":199,"total":1000}}}"#;
+        let later = earlier.replace("19,", "20,").replace("199,", "201,");
+        for (record, expected) in [(earlier, 19), (later.as_str(), 20)] {
+            let progress = read_snapshot(record.as_bytes()).unwrap().progress.unwrap();
+            assert_eq!(progress.overall_percent, Some(expected));
+        }
+
+        // A short read followed by a rewrite could splice the 1 of 19 and the 0 of 20.
+        let split = earlier.find("19").unwrap() + 1;
+        let changed = earlier.as_bytes()[..split].chain(&later.as_bytes()[split..]);
+        assert!(read_snapshot(changed).is_none());
+    }
 
     #[test]
     fn only_the_current_sync_can_update_the_dashboard() -> Result<()> {
