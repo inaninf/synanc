@@ -57,8 +57,54 @@ function refreshButtons() {
     byId("scan").querySelector("span").textContent = scanning ? "Checking..." : "Rescan";
 }
 
+function duration(ms) {
+    const seconds = Math.floor(ms / 1000);
+    if (seconds < 60) return (ms / 1000).toFixed(1) + " s";
+    const minutes = Math.floor(seconds / 60);
+    if (minutes < 60) return minutes + " min " + seconds % 60 + " s";
+    return Math.floor(minutes / 60) + " h " + minutes % 60 + " min";
+}
+
+function showProgress(observation) {
+    const section = byId("reader-sync");
+    section.hidden = !observation;
+    if (!observation) return;
+    const report = observation.report;
+    const phases = {
+        paths: "Checking reader paths", files: "Syncing files", moves: "Moving files", cleanup: "Cleaning up",
+        complete: "Reader sync complete", stopped: "Reader sync stopped", failed: "Reader sync failed"
+    };
+    const received = new Date(observation.received_at * 1000);
+    const terminal = !report.total;
+    const stale = !terminal && Date.now() - received.getTime() > 30000;
+    byId("reader-task").textContent = stale ? "Waiting for a reader update" : phases[report.phase];
+    const count = byId("reader-count");
+    count.hidden = terminal;
+    const meter = byId("reader-meter");
+    meter.hidden = terminal || stale;
+    if (!terminal) {
+        count.textContent = report.position.toLocaleString() + " of " + report.total.toLocaleString();
+        meter.max = report.total;
+        // Position is the file being processed, not a count of finished files.
+        meter.value = report.position - 1 + (report.percent || 0) / 100;
+    }
+    const details = [duration(report.elapsed_ms) + " elapsed"];
+    if (terminal || stale) {
+        details.push("Last update " + received.toLocaleString());
+    } else {
+        if (report.percent != null) details.push(report.percent + "% of current file");
+        const minutes = report.remaining_minutes;
+        if (minutes != null) {
+            const estimate = minutes < 60 ? minutes + " min" : Math.floor(minutes / 60) + " h " + minutes % 60 + " min";
+            details.push((minutes <= 1 ? "Under 1 min" : "About " + estimate) + " left in this step");
+        }
+    }
+    byId("reader-time").textContent = details.join(" \u00b7 ");
+}
+
 function showStatus(data) {
     const versions = data.versions;
+    showProgress(versions?.progress);
     const info = byId("versions");
     info.hidden = !versions;
     if (versions) {
@@ -159,6 +205,7 @@ async function poll() {
             }
             message("error", error.message);
             byId("state").textContent = "Unknown";
+            showProgress(null);
             byId("state").classList.remove("ready");
             server = null;
             refreshButtons();

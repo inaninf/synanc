@@ -67,6 +67,14 @@
                 The dashboard will update when installation finishes.</p>
         </section>
         <div id="dashboard" hidden>
+            <section id="reader-sync" aria-labelledby="reader-task" hidden>
+                <div class="row">
+                    <h2 id="reader-task"></h2>
+                    <span id="reader-count"></span>
+                </div>
+                <progress id="reader-meter" aria-labelledby="reader-task reader-count"></progress>
+                <p class="hint" id="reader-time"></p>
+            </section>
             <div class="grid">
                 <section class="library">
                     <div class="row">

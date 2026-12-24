@@ -7,7 +7,8 @@ Pairing has a separate version. The management dashboard is local to the laptop.
 
 ## One manual sync
 
-The reader makes authenticated HTTPS GET requests. It checks the validity dates and
+The reader fetches the manifest and books with authenticated HTTPS GET requests.
+It can also post progress for the local dashboard. It checks the validity dates and
 SHA-256 pin of the server's leaf certificate before sending the bearer token. Neither
 redirects nor discovery records can change the trusted certificate. Credentials and
 library identity survive ordinary updates. Do not require pairing again just because a
@@ -22,7 +23,7 @@ release number changed.
    Check its length and SHA-256 while writing to staging. Publish only verified bytes.
    Finish downloads before retiring old paths. Retry with a new snapshot after a failure.
 
-A successful response has HTTP status 200. Every request needs `Authorization: Bearer`
+A successful GET has HTTP status 200. Every request needs `Authorization: Bearer`
 followed by a space and the unpadded base64url token. HTTP 401 means the credential is
 missing or invalid. A blob can disappear from the latest scan (404) or change on disk
 (409). A server or scan failure can return 503. A connection error, a pin failure or a
@@ -86,12 +87,37 @@ Completed operations can survive an interrupted sync. No batch-wide rollback is 
 An upgrade must preserve the reader's ownership records and recovery journal, including
 the distinction between a staged replacement and a published book.
 
+## Optional progress
+
+A managed server can include `Synanc-Sync-Id` in a successful manifest response. The value is
+16 lowercase hexadecimal digits. Only report progress when that header is present and valid.
+Older readers can ignore it. Each new manifest supersedes the previous ID. The ID correlates
+reports with a run. It grants no access.
+
+Send an empty HTTPS `POST /v1/progress` with the same pin and bearer token as the manifest,
+the returned `Synanc-Sync-Id` and a `Synanc-Progress` header containing at most 256 bytes
+of JSON. For example, a reader checking the third of 100 files could send
+`{"phase":"files","elapsed_ms":8190,"position":3,"total":100,"remaining_minutes":7,"percent":35}`.
+
+- `elapsed_ms` counts milliseconds since the user started this sync.
+- During `paths`, `files`, `moves` or `cleanup`, `position` is the current item, starting at 1.
+  `total` counts the work in this step. Omit `remaining_minutes` until measurements from this
+  step support an estimate. Optional `percent` describes the current file operation (0 to 100).
+- A final report contains just `elapsed_ms` and a phase of `complete`, `stopped` or `failed`.
+  The service retires the ID on receipt. Never include paths, digests or exception text.
+
+The service replies with 204 on success, 400 for malformed reports or 409 if it cannot
+accept the observation for the current run. Reporting is best effort. A missing or failed
+report must never stop a sync or authorize any change to the source, destination or index.
+The dashboard reads only the latest observation from the private service status record.
+
 ## Evolution
 
-Ignore unknown optional JSON fields. Add a field to v1 only when ignoring it leaves the
-old behavior safe and correct. A new mandatory meaning, different digest algorithm,
-partial listing or change in deletion semantics requires a different protocol. A flag
-in a v1 manifest cannot protect a reader that predates that flag.
+Ignore unknown optional fields in manifest JSON. Progress reports have a closed set of
+fields so unexpected reader data cannot enter the status record. Add a manifest field to
+v1 only when ignoring it leaves the old behavior safe and correct. A new mandatory meaning,
+different digest algorithm, partial listing or change in deletion semantics requires a
+different protocol. A flag in a v1 manifest cannot protect a reader that predates that flag.
 
 Keep serving safe v1 snapshots during a transition where possible. For a future v2,
 first ship a reader that can still use v1 and a server that can still serve v1. Exercise

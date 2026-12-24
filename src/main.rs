@@ -9,7 +9,7 @@ use bytes::Bytes;
 use clap::{Parser, Subcommand};
 use futures_util::TryStreamExt;
 use http_body_util::{BodyExt, Full, StreamBody, combinators::UnsyncBoxBody};
-use hyper::body::{Frame, Incoming};
+use hyper::body::{Body as _, Frame, Incoming};
 use hyper::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
@@ -434,6 +434,12 @@ async fn handle_request(
             return Ok(error(StatusCode::UNAUTHORIZED));
         }
         drop(db);
+        if req.method() == Method::POST && req.uri().path() == "/v1/progress" {
+            if !req.body().is_end_stream() {
+                return Ok(error(StatusCode::BAD_REQUEST));
+            }
+            return Ok(service.progress(req.headers()));
+        }
         if req.method() != Method::GET {
             return Ok(error(StatusCode::METHOD_NOT_ALLOWED));
         }
@@ -448,6 +454,27 @@ async fn handle_request(
 }
 
 impl Service {
+    fn progress(&self, headers: &hyper::HeaderMap) -> Response<Body> {
+        let Some(versions) = &self.versions else {
+            return error(StatusCode::NOT_FOUND);
+        };
+        let id = headers
+            .get("synanc-sync-id")
+            .and_then(|id| id.to_str().ok())
+            .filter(|id| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+            .and_then(|id| u64::from_str_radix(id, 16).ok());
+        let report = headers
+            .get("synanc-progress")
+            .and_then(|header| service::Report::parse(header.as_bytes()));
+        let (Some(id), Some(report)) = (id, report) else {
+            return error(StatusCode::BAD_REQUEST);
+        };
+        if !versions.report(id, report) {
+            return error(StatusCode::CONFLICT);
+        }
+        full(StatusCode::NO_CONTENT, Bytes::new(), "text/plain")
+    }
+
     fn get(&self, path: &str, headers: &hyper::HeaderMap) -> Result<Response<Body>> {
         let mut catalog = self
             .catalog
@@ -455,15 +482,21 @@ impl Service {
             .map_err(|_| anyhow::anyhow!("catalog lock poisoned"))?;
         if path == "/v1/manifest" {
             let manifest = scan_library(&mut catalog)?;
-            if let Some(versions) = &self.versions {
+            let sync_id = self.versions.as_ref().and_then(|versions| {
                 let reader = headers
                     .get("synanc-reader-version")
                     .and_then(|value| value.to_str().ok());
-                versions.observe(reader);
-            }
+                versions.observe(reader)
+            });
             drop(catalog);
             let json = serde_json::to_vec(&manifest)?;
-            return Ok(full(StatusCode::OK, json, "application/json"));
+            let mut response = full(StatusCode::OK, json, "application/json");
+            if let Some(id) = sync_id {
+                response
+                    .headers_mut()
+                    .insert("synanc-sync-id", format!("{id:016x}").parse()?);
+            }
+            return Ok(response);
         }
 
         if let Some(requested) = path

@@ -76,8 +76,7 @@ class Firefox:
         self.js(f"el('{button}').click()")
 
 
-def request_manifest():
-    # Use the fixture's pairing to exercise the live service through to the Help dialog.
+def reader_connection():
     code = subprocess.check_output(["/synanc", "pairing", "--print-only"]).strip()
     identity = base64.urlsafe_b64decode(code)
     address = ("127.0.0.1", 8787)
@@ -89,12 +88,60 @@ def request_manifest():
     context.load_verify_locations(cadata=cert)
     token = base64.urlsafe_b64encode(identity[32:]).rstrip(b"=").decode()
     headers = {"Authorization": "Bearer " + token, "Synanc-Reader-Version": "4.7.2"}
-    connection = HTTPSConnection(*address, context=context, timeout=5)
+    return HTTPSConnection(*address, context=context, timeout=5), headers
+
+
+def request_manifest():
+    # Use the fixture's pairing to exercise the live service through to the Help dialog.
+    connection, headers = reader_connection()
     try:
         connection.request("GET", "/v1/manifest", headers=headers)
         response = connection.getresponse()
         assert response.status == 200
         return json.load(response)["server_version"]
+    finally:
+        connection.close()
+
+
+def check_progress(browser, state):
+    connection, headers = reader_connection()
+    try:
+        connection.request("GET", "/v1/manifest", headers=headers)
+        response = connection.getresponse()
+        sync_id = response.getheader("Synanc-Sync-Id")
+        response.read()
+        assert response.status == 200 and sync_id
+
+        def send(report, status, *, authenticated=True):
+            fields = dict(headers) if authenticated else {}
+            fields["Synanc-Sync-Id"] = sync_id
+            fields["Synanc-Progress"] = json.dumps(report)
+            connection.request("POST", "/v1/progress", headers=fields)
+            result = connection.getresponse()
+            result.read()
+            assert result.status == status, result.status
+
+        running = dict(phase="files", position=341, total=5000, percent=40, elapsed_ms=71000, remaining_minutes=14)
+        send(running, 401, authenticated=False)
+        send(dict(running, path="private title"), 400)
+        send(running, 204)
+        browser.wait("!el('reader-sync').hidden && el('reader-task').textContent === 'Syncing files'")
+        assert browser.js("return el('reader-time').textContent") == (
+            "1 min 11 s elapsed · 40% of current file · About 14 min left in this step"
+        )
+        assert browser.js("return el('reader-meter').max === 5000 && el('reader-meter').value === 340.4")
+        # Age the disposable status record without delaying the browser suite for a real timeout.
+        record = state / "versions.lock"
+        saved = json.loads(record.read_text())
+        saved["progress"]["received_at"] -= 60
+        record.write_text(json.dumps(saved))
+        browser.wait("el('reader-task').textContent === 'Waiting for a reader update'")
+        assert browser.js("return el('reader-meter').hidden && !el('reader-time').textContent.includes('left')")
+        send(dict(phase="stopped", elapsed_ms=73000), 204)
+        send(running, 409)
+        browser.wait("el('reader-task').textContent === 'Reader sync stopped' && el('reader-meter').hidden")
+        request_manifest()
+        browser.wait("el('reader-sync').hidden")
     finally:
         connection.close()
 
@@ -164,6 +211,7 @@ def check():
     assert request_manifest() == version
     browser.wait("!el('versions').hidden && el('versions').textContent.includes('Last reader 4.7.2')")
     browser.click("done")
+    check_progress(browser, state)
     browser.click("pair")
     browser.wait("el('pairing').open")
     browser.click("cancel-pair")
@@ -220,4 +268,4 @@ if __name__ == "__main__":
         "--clearenv", "--setenv", "HOME", "/work", "--setenv", "LANG", "C.UTF-8",
         "--setenv", "PATH", "/work/bin:/usr/bin:/bin", "--setenv", "XDG_RUNTIME_DIR", "/work/run",
         "/usr/bin/python3", "-c", "import dashboard_browser; dashboard_browser.check()",
-    ], check=True, timeout=90)
+    ], check=True, timeout=120)

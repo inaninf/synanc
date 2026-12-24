@@ -9,6 +9,7 @@ use std::fs::{File, TryLockError};
 use std::io::{Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const RECORD: &str = "versions.lock";
 
@@ -17,6 +18,64 @@ pub struct Versions {
     server: String,
     protocol: u8,
     reader: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    progress: Option<Observation>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Observation {
+    received_at: u64,
+    report: Report,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Phase {
+    Paths,
+    Files,
+    Moves,
+    Cleanup,
+    Complete,
+    Stopped,
+    Failed,
+}
+
+// Only numerical observations and known phases cross the reader boundary.
+// Never copy book names or exception messages into the dashboard record.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Report {
+    phase: Phase,
+    elapsed_ms: u64,
+    #[serde(default)]
+    position: u32,
+    #[serde(default)]
+    total: u32,
+    remaining_minutes: Option<u32>,
+    percent: Option<u8>,
+}
+
+impl Report {
+    pub fn parse(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() > 256 {
+            return None;
+        }
+        let report: Self = serde_json::from_slice(bytes).ok()?;
+        let valid = if report.finished() {
+            report.position == 0
+                && report.total == 0
+                && report.percent.is_none()
+                && report.remaining_minutes.is_none()
+        } else {
+            (1..=report.total).contains(&report.position)
+                && report.percent.is_none_or(|percent| percent <= 100)
+        };
+        valid.then_some(report)
+    }
+
+    fn finished(&self) -> bool {
+        matches!(self.phase, Phase::Complete | Phase::Stopped | Phase::Failed)
+    }
 }
 
 pub struct LiveVersions {
@@ -27,6 +86,8 @@ pub struct LiveVersions {
 struct VersionRecord {
     file: File,
     saved: Versions,
+    // In memory only. A new manifest invalidates late reports from the previous sync.
+    sync_id: Option<u64>,
 }
 
 impl LiveVersions {
@@ -40,24 +101,71 @@ impl LiveVersions {
     }
 
     // Never use self-reported build numbers for authorization or compatibility.
-    pub fn observe(&self, reader: Option<&str>) {
+    pub fn observe(&self, reader: Option<&str>) -> Option<u64> {
         let reader = reader.filter(|s| {
             s.len() <= 32
                 && s.split('.')
                     .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
         });
-        let Ok(mut record) = self.record.lock() else {
-            return;
-        };
-        if let Some(current) = record.as_ref()
+        let sync_id = getrandom::u64().ok();
+        let mut record = self.record.lock().ok()?;
+        if let Some(current) = record.as_mut()
             && current.saved.reader.as_deref() == reader
+            && current.saved.progress.is_none()
         {
-            return;
+            current.sync_id = sync_id;
+            return sync_id;
         }
+        self.save(&mut record, reader, sync_id, None);
+        record.as_ref()?.sync_id
+    }
+
+    pub fn report(&self, sync_id: u64, report: Report) -> bool {
+        let Ok(mut record) = self.record.lock() else {
+            return false;
+        };
+        let Some(current) = record.as_ref() else {
+            return false;
+        };
+        if current.sync_id != Some(sync_id) {
+            return false;
+        }
+        if let Some(previous) = &current.saved.progress
+            && previous.report.elapsed_ms > report.elapsed_ms
+        {
+            return false;
+        }
+        let reader = current.saved.reader.clone();
+        let active = (!report.finished()).then_some(sync_id);
+        let received_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let latest = Observation {
+            received_at,
+            report,
+        };
+        self.save(&mut record, reader.as_deref(), active, Some(latest));
+        record.is_some()
+    }
+
+    fn save(
+        &self,
+        record: &mut Option<VersionRecord>,
+        reader: Option<&str>,
+        sync_id: Option<u64>,
+        progress: Option<Observation>,
+    ) {
+        let versions = Versions {
+            server: env!("CARGO_PKG_VERSION").to_owned(),
+            protocol: synanc::SYNC_PROTOCOL,
+            reader: reader.map(str::to_owned),
+            progress,
+        };
         // Drop the lock on failure so stale bytes are never presented as a live
         // report. The next observation retries, even if startup was the failed write.
         let file = record.take().map(|current| current.file);
-        *record = write(&self.path, file, reader)
+        *record = write(&self.path, file, versions, sync_id)
             .inspect_err(|error| eprintln!("Version details unavailable: {error}"))
             .ok();
     }
@@ -73,7 +181,12 @@ impl LiveVersions {
     }
 }
 
-fn write(path: &Path, file: Option<File>, reader: Option<&str>) -> Result<VersionRecord> {
+fn write(
+    path: &Path,
+    file: Option<File>,
+    versions: Versions,
+    sync_id: Option<u64>,
+) -> Result<VersionRecord> {
     let mut file = match file {
         Some(file) => {
             check_status_file(path, &file)?;
@@ -86,11 +199,6 @@ fn write(path: &Path, file: Option<File>, reader: Option<&str>) -> Result<Versio
             file
         }
     };
-    let versions = Versions {
-        server: env!("CARGO_PKG_VERSION").to_owned(),
-        protocol: synanc::SYNC_PROTOCOL,
-        reader: reader.map(str::to_owned),
-    };
     let bytes = serde_json::to_vec(&versions)?;
     file.rewind()?;
     file.set_len(0)?;
@@ -98,6 +206,7 @@ fn write(path: &Path, file: Option<File>, reader: Option<&str>) -> Result<Versio
     Ok(VersionRecord {
         file,
         saved: versions,
+        sync_id,
     })
 }
 
@@ -105,6 +214,53 @@ fn write(path: &Path, file: Option<File>, reader: Option<&str>) -> Result<Versio
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn only_the_current_sync_can_update_the_dashboard() -> Result<()> {
+        let _guard = crate::TEST_DESCRIPTORS.blocking_lock();
+        let dir = tempfile::tempdir()?;
+        let live = LiveVersions::start(dir.path());
+        let read = || LiveVersions::read(dir.path()).unwrap().progress;
+        let update = |elapsed_ms| Report {
+            phase: Phase::Paths,
+            position: 18,
+            total: 375,
+            elapsed_ms,
+            remaining_minutes: Some(6),
+            percent: None,
+        };
+        let first = live.observe(Some("1.0")).unwrap();
+        assert!(live.report(first, update(17_000)));
+        assert!(!live.report(first, update(5000)));
+        assert_eq!(read().unwrap().report.elapsed_ms, 17_000);
+        let second = live.observe(Some("1.0")).unwrap();
+        assert!(read().is_none());
+        assert!(!live.report(first, update(25_000)));
+        let done = Report::parse(br#"{"phase":"stopped","elapsed_ms":900}"#).unwrap();
+        assert!(live.report(second, done));
+        assert!(!live.report(second, update(30_000)));
+        assert!(matches!(read().unwrap().report.phase, Phase::Stopped));
+        drop(live);
+        assert!(LiveVersions::read(dir.path()).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn reject_malformed_progress_and_extra_reader_data() {
+        for invalid in [
+            r#"{"phase":"unknown","elapsed_ms":100}"#,
+            r#"{"phase":"files","elapsed_ms":100,"position":3,"total":2}"#,
+            r#"{"phase":"paths","elapsed_ms":100,"position":0,"total":2}"#,
+            r#"{"phase":"files","elapsed_ms":100,"position":1,"total":2,"percent":101}"#,
+            r#"{"phase":"complete","elapsed_ms":100,"remaining_minutes":5}"#,
+            r#"{"phase":"failed","elapsed_ms":100,"path":"reader note"}"#,
+            r#"{"phase":"complete","elapsed_ms":100,"elapsed_ms":200}"#,
+        ] {
+            assert!(Report::parse(invalid.as_bytes()).is_none(), "{invalid}");
+        }
+        let oversized = format!(r#"{{"phase":"complete","elapsed_ms":0}}{:256}"#, "");
+        assert!(Report::parse(oversized.as_bytes()).is_none());
+    }
 
     #[test]
     fn a_later_report_leaves_linked_or_moved_records_alone() -> Result<()> {
