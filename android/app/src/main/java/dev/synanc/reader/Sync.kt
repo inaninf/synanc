@@ -212,7 +212,7 @@ private fun verifyContents(
     return total == book.size && hex(digest.digest()) == book.sha256
 }
 
-internal enum class SyncPhase { PATHS, FILES, MOVES, CLEANUP }
+internal enum class SyncPhase { RECOVERY, PATHS, FILES, MOVES, CLEANUP }
 
 // Position is the current item in this pass. Cached files that need no work do not count.
 internal data class Progress(
@@ -535,7 +535,10 @@ internal fun Destination.synchronize(
     val plan = InstallPlan(this, paths)
     val recovered = recover(plan) { path, book ->
         val attrs = attributes(path)
-        attrs?.isRegularFile == true && verified(path, book, attrs)
+        if (attrs?.isRegularFile != true) return@recover false
+        // The journal covers at most one file. Its outcome determines the remaining work.
+        progress(Progress(SyncPhase.RECOVERY, 1, 1, book.path, book.size, overallPercent = 0))
+        verified(path, book, attrs)
     }
     if (recovered != null && recovered in manifest.files) counts.adopted++
     val unmatched = records.entries().toMutableMap()

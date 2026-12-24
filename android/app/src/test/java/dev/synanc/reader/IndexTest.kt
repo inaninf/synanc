@@ -1,5 +1,6 @@
 package dev.synanc.reader
 
+import com.google.gson.JsonParser
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -36,6 +37,62 @@ internal fun stopAtCommit(index: Records, after: Boolean) = object : Records by 
 class IndexTest {
     @get:Rule val temp = TemporaryFolder()
     private val volume get() = temp.root.toPath().toRealPath()
+
+    @Test fun aStagedMoveShowsVerificationProgressAndSurvivesAnotherInterruption() {
+        val bytes = ByteArray(1024 * 1024) { it.toByte() }
+        val file = book("renamed.epub", bytes)
+        val move = PendingMove("old.epub", file)
+        val manifest = Manifest("original", listOf(file), emptySet())
+        val context = RuntimeEnvironment.getApplication()
+        var time = 0L
+        val timings = SyncTimings { time * 1_000_000 }
+        val reports = mutableListOf<SyncReport>()
+        val messages = mutableListOf<String>()
+        val progress = ReaderProgress(context, timings, 0, { time }, reports::add) { text, item ->
+            assertEquals(file.path, item.path)
+            messages.add(text)
+        }
+
+        Index(context).use { index ->
+            val destination = index.bind(volume, "Books", manifest.library, timings)
+            destination.records.pending = move
+            Files.write(destination.moving, bytes)
+            assertThrows(InterruptedIOException::class.java) {
+                destination.synchronize(manifest, false, { error("Unexpected download") }, {
+                    if (timings.verifiedBytes > 0) {
+                        time = 10_000
+                        progress.refresh()
+                        throw InterruptedIOException()
+                    }
+                }, progress::begin)
+            }
+            assertArrayEquals(bytes, Files.readAllBytes(destination.moving))
+            assertFalse(Files.exists(destination.root.resolve(file.path)))
+        }
+
+        val percent = (timings.verifiedBytes * 100 / file.size).toInt()
+        assertTrue(messages.first().startsWith("Recovering interrupted sync"))
+        assertTrue(messages.last().contains("Checking this file · $percent%"))
+        val report = reports.last()
+        assertEquals(percent, report.percent)
+        assertEquals(0, report.overallPercent)
+        assertNotNull(report.remainingMinutes)
+        val header = JsonParser.parseString(report.header()).asJsonObject
+        assertEquals("files", header.get("phase").asString)
+        assertEquals(1, header.get("position").asInt)
+        assertEquals(1, header.get("total").asInt)
+        assertFalse(report.header().contains(file.path))
+
+        Index(context).use { index ->
+            val destination = index.bind(volume, "Books", manifest.library)
+            assertEquals(move, destination.records.pending)
+            val counts = destination.synchronize(manifest, false, { error("Unexpected download") }, {}, {})
+            assertEquals(Counts(adopted = 1), counts)
+            assertNull(destination.records.pending)
+            assertEquals(mapOf(file.path to file.sha256), destination.records.entries())
+            assertArrayEquals(bytes, Files.readAllBytes(destination.root.resolve(file.path)))
+        }
+    }
 
     @Test fun interruptedFirstAdoptionResumesFromCommittedFilesAfterReopeningSQLite() {
         val files = linkedMapOf(

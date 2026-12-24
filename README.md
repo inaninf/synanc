@@ -208,9 +208,11 @@ Each step shows its own count and, once enough measurements are available, a tim
 based on this run. For a large file, the reader also shows how much it has read or downloaded.
 
 Tap Cancel or leave the app to stop. Tap Sync again with the same folder to resume. The bar
-starts over for the remaining work. The reader can repeat path checks and restarts an
-interrupted file from the beginning. It skips files already verified and recorded unless
-the laptop copy changed or you selected **Recheck previously synced files**.
+starts over for the remaining work. The reader may first verify one interrupted file before
+it can count that work. During this check the overall bar stays at zero and the dashboard
+shows a one-file step. The reader can repeat path checks and restarts an interrupted file
+from the beginning. It skips files already verified and recorded unless the laptop copy
+changed or you selected **Recheck previously synced files**.
 
 For later syncs, just tap Sync. A Mac's local hostname usually survives an IP change. If you saved
 an IP, run `synanc pairing` and use Browse on the paired screen to refresh the address.

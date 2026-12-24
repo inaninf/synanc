@@ -17,7 +17,8 @@ internal data class SyncReport(
     val overallPercent: Int? = null,
 ) {
     fun header() = JsonObject().apply {
-        addProperty("phase", phase)
+        // Give recovery its own clock and reporting interval, but use v1's one-file step on the wire.
+        addProperty("phase", if (phase == "recovery") "files" else phase)
         addProperty("elapsed_ms", elapsedMillis)
         if (total > 0) {
             addProperty("position", position)
@@ -82,6 +83,7 @@ internal class ReaderProgress(
     private fun show(item: Progress, time: Long, transfer: Transfer? = null) {
         lastUpdate = time
         val title = when (item.phase) {
+            SyncPhase.RECOVERY -> R.string.recovering
             SyncPhase.PATHS -> R.string.checking_paths
             SyncPhase.FILES -> R.string.syncing_files
             SyncPhase.MOVES -> R.string.moving
