@@ -349,6 +349,8 @@ The Linux job also runs rustfmt and Clippy, builds the Android APKs and runs
 `just test` runs the Rust, Python and Android host suites, including real loopback syncs.
 Run `just test-dashboard`, `just test-storage` and `just test-device` locally for the
 Firefox, isolated volume and device checks described below.
+The [reader recovery verification trial](verification/reader-recovery/report.md) records
+bounded interruption checks, counterexamples and their limits.
 
 `just test-compat` builds both sides at the last pre-versioning commit (`7cc8e18`)
 and from the current checkout. Keep that commit in local Git history. Add `--offline`

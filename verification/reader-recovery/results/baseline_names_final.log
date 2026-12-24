@@ -1,0 +1,149 @@
+Picked up JAVA_TOOL_OPTIONS: -XX:ActiveProcessorCount=2 -XX:+UseParallelGC -XX:MaxDirectMemorySize=96m -Djava.io.tmpdir=/tmp
+TLC2 Version 2026.12.24.201134 (rev: cc8aa01)
+Running breadth-first search Model-Checking with fp 51 and seed -2557117715244007599 with 1 worker on 2 cores with 455MB heap and 96MB offheap memory [pid: 16] (Linux 6.12.115+deb13.1-arm64 aarch64, Debian 21.0.13.1 64bit, MSBDiskFPSet, DiskStateQueue).
+Parsing file /work/MC.tla
+Parsing file /work/base.tla
+Parsing file /tmp/tlc-4395864778191313059/_JsonTrace.tla (jar:file:/trial/cache/tla2tools-1.8.0.jar!/tla2sany/StandardModules/_JsonTrace.tla)
+Parsing file /tmp/tlc-4395864778191313059/Naturals.tla (jar:file:/trial/cache/tla2tools-1.8.0.jar!/tla2sany/StandardModules/Naturals.tla)
+Parsing file /tmp/tlc-4395864778191313059/TLC.tla (jar:file:/trial/cache/tla2tools-1.8.0.jar!/tla2sany/StandardModules/TLC.tla)
+Parsing file /tmp/tlc-4395864778191313059/TLCExt.tla (jar:file:/trial/cache/tla2tools-1.8.0.jar!/tla2sany/StandardModules/TLCExt.tla)
+Parsing file /tmp/tlc-4395864778191313059/Json.tla (jar:file:/trial/cache/tla2tools-1.8.0.jar!/tla2sany/StandardModules/Json.tla)
+Parsing file /tmp/tlc-4395864778191313059/Sequences.tla (jar:file:/trial/cache/tla2tools-1.8.0.jar!/tla2sany/StandardModules/Sequences.tla)
+Parsing file /tmp/tlc-4395864778191313059/FiniteSets.tla (jar:file:/trial/cache/tla2tools-1.8.0.jar!/tla2sany/StandardModules/FiniteSets.tla)
+Parsing file /tmp/tlc-4395864778191313059/Integers.tla (jar:file:/trial/cache/tla2tools-1.8.0.jar!/tla2sany/StandardModules/Integers.tla)
+Semantic processing of module Naturals
+Semantic processing of module base
+Semantic processing of module Sequences
+Semantic processing of module FiniteSets
+Semantic processing of module TLC
+Semantic processing of module Integers
+Semantic processing of module TLCExt
+Semantic processing of module Json
+Semantic processing of module _JsonTrace
+Semantic processing of module MC
+Linting of module base
+Linting of module TLCExt
+Linting of module Json
+Linting of module _JsonTrace
+Linting of module MC
+Starting... (2026-12-24 16:02:31)
+Computing initial states...
+Finished computing initial states: 2 distinct states generated at 2026-12-24 16:02:31.
+Error: Invariant PreserveReader is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ pending = TRUE
+/\ source = "book"
+/\ warned = FALSE
+/\ row = "trusted"
+/\ recorded = FALSE
+/\ target = "empty"
+/\ reserved = FALSE
+/\ staged = FALSE
+/\ extra = TRUE
+/\ pc = "invalidate"
+/\ restore = FALSE
+/\ kind = "move"
+/\ stops = 0
+/\ requested = TRUE
+
+State 2: <MCNext line 9, col 14 to line 9, col 62 of module MC>
+/\ pending = TRUE
+/\ source = "note"
+/\ warned = FALSE
+/\ row = "trusted"
+/\ recorded = FALSE
+/\ target = "note"
+/\ reserved = FALSE
+/\ staged = FALSE
+/\ extra = TRUE
+/\ pc = "recover"
+/\ restore = FALSE
+/\ kind = "move"
+/\ stops = 1
+/\ requested = FALSE
+
+State 3: <MCNext line 8, col 14 to line 8, col 36 of module MC>
+/\ pending = TRUE
+/\ source = "note"
+/\ warned = FALSE
+/\ row = "trusted"
+/\ recorded = FALSE
+/\ target = "note"
+/\ reserved = FALSE
+/\ staged = FALSE
+/\ extra = TRUE
+/\ pc = "commit"
+/\ restore = FALSE
+/\ kind = "move"
+/\ stops = 1
+/\ requested = FALSE
+
+State 4: <MCNext line 8, col 14 to line 8, col 36 of module MC>
+/\ pending = FALSE
+/\ source = "note"
+/\ warned = FALSE
+/\ row = "gone"
+/\ recorded = FALSE
+/\ target = "note"
+/\ reserved = FALSE
+/\ staged = FALSE
+/\ extra = TRUE
+/\ pc = "handoff"
+/\ restore = FALSE
+/\ kind = "move"
+/\ stops = 1
+/\ requested = FALSE
+
+State 5: <MCNext line 8, col 14 to line 8, col 36 of module MC>
+/\ pending = FALSE
+/\ source = "note"
+/\ warned = FALSE
+/\ row = "gone"
+/\ recorded = FALSE
+/\ target = "note"
+/\ reserved = FALSE
+/\ staged = FALSE
+/\ extra = TRUE
+/\ pc = "otherWork"
+/\ restore = FALSE
+/\ kind = "move"
+/\ stops = 1
+/\ requested = FALSE
+
+State 6: <MCNext line 9, col 14 to line 9, col 62 of module MC>
+/\ pending = FALSE
+/\ source = "note"
+/\ warned = FALSE
+/\ row = "gone"
+/\ recorded = FALSE
+/\ target = "note"
+/\ reserved = FALSE
+/\ staged = FALSE
+/\ extra = FALSE
+/\ pc = "handoff"
+/\ restore = TRUE
+/\ kind = "move"
+/\ stops = 2
+/\ requested = FALSE
+
+State 7: <MCNext line 8, col 14 to line 8, col 36 of module MC>
+/\ pending = FALSE
+/\ source = "note"
+/\ warned = FALSE
+/\ row = "gone"
+/\ recorded = FALSE
+/\ target = "note"
+/\ reserved = FALSE
+/\ staged = FALSE
+/\ extra = FALSE
+/\ pc = "firstContact"
+/\ restore = TRUE
+/\ kind = "move"
+/\ stops = 2
+/\ requested = FALSE
+
+"CounterExample written: /work/output/baseline_names_final.log.trace.json"
+33256 states generated, 3234 distinct states found, 1175 states left on queue.
+The depth of the complete state graph search is 7.
+Finished in 00s at (2026-12-24 16:02:32)
