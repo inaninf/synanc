@@ -16,6 +16,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowAlertDialog
 import org.robolectric.shadows.ShadowEnvironment
 import org.robolectric.shadows.ShadowNetwork
@@ -27,6 +28,19 @@ class ReaderPagingTest {
         measure(MeasureSpec.makeMeasureSpec(360, MeasureSpec.EXACTLY),
             MeasureSpec.makeMeasureSpec(320, MeasureSpec.EXACTLY))
         layout(0, 0, 360, 320)
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun pairingAddressIncludesThePortWithLargeText() {
+        RuntimeEnvironment.setFontScale(1.5f)
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
+            val activity = controller.get()
+            val address = activity.findViewById<EditText>(R.id.address)
+            address.setText("192.168.100.234:43876")
+            activity.findViewById<ScrollView>(R.id.scroll).layoutPage()
+            val available = address.width - address.compoundPaddingLeft - address.compoundPaddingRight
+            assertTrue(address.paint.measureText(address.text.toString()) <= available)
+        }
     }
 
     @Test fun pageKeysJumpOnceWithinTheVisibleAreaWithoutMovingInputFocus() {
