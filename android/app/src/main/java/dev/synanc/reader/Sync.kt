@@ -99,7 +99,9 @@ internal fun ensureDirectory(parent: Path, name: String): Path {
     return child
 }
 
-private fun Destination.resolveBook(path: String, createParents: Boolean = false): Path {
+// An obsolete spelling cannot refer to a book below an ordinary file.
+// Keep rejecting symlinks and unreadable paths even when checking aliases.
+private fun Destination.bookPath(path: String, createParents: Boolean = false): Path? {
     var parent = root
     val parts = components(path)
     for (name in parts.dropLast(1)) {
@@ -108,15 +110,19 @@ private fun Destination.resolveBook(path: String, createParents: Boolean = false
         } else {
             parent = childPath(parent, name)
             val attrs = attributes(parent)
+            if (attrs?.isRegularFile == true) return null
             require(attrs == null || attrs.isDirectory) { "Expected a directory at $parent" }
         }
     }
     return childPath(parent, parts.last())
 }
 
+private fun Destination.resolveBook(path: String, createParents: Boolean = false): Path =
+    requireNotNull(bookPath(path, createParents)) { "Expected a directory above ${root.resolve(path)}" }
+
 private class ManifestPaths(
     val files: Map<String, String>,
-    val directories: Set<String>,
+    val directories: Map<String, String>,
     val ignored: Set<String>,
     val key: (String) -> String,
 ) {
@@ -148,9 +154,8 @@ private fun validatePaths(manifest: Manifest, stage: Path?, key: (String) -> Str
         return parts
     }
 
-    val names = HashMap<String, String>()
     val files = HashMap<String, String>()
-    val directories = HashSet<String>()
+    val directories = HashMap<String, String>()
     val ignored = HashSet<String>()
     for (path in manifest.ignored) {
         partsOf(path)
@@ -163,7 +168,7 @@ private fun validatePaths(manifest: Manifest, stage: Path?, key: (String) -> Str
         for (part in parts) {
             prefix = if (prefix.isEmpty()) part else "$prefix/$part"
             val spelling = key(prefix)
-            val prior = names.put(spelling, prefix)
+            val prior = files[spelling] ?: directories[spelling]
             require(prior == null || prior == prefix) { "Paths differ only in case: $prior and $prefix" }
             if (prefix == book.path) {
                 // Ignored names refer to former files. A visible directory can reuse a name.
@@ -171,7 +176,7 @@ private fun validatePaths(manifest: Manifest, stage: Path?, key: (String) -> Str
                 require(files.put(spelling, prefix) == null && spelling !in directories) { "Conflicting path: $prefix" }
             } else {
                 require(spelling !in files) { "File used as a directory: $prefix" }
-                directories.add(spelling)
+                directories[spelling] = prefix
             }
         }
     }
@@ -306,9 +311,9 @@ private class InstallPlan(private val destination: Destination, private val path
         if (indexedDigest != null) return InstallMode.MANAGED
         // A folding match alone cannot tell whether this is the reserved location.
         for (plan in creations[paths.key(path)].orEmpty()) {
-            if (plan.legacy || plan.path == path || sameRegularFile(destination.resolveBook(plan.path), target)) {
-                conflict(target)
-            }
+            if (plan.legacy || plan.path == path) conflict(target)
+            val original = destination.bookPath(plan.path) ?: continue
+            if (sameRegularFile(original, target)) conflict(target)
         }
         return InstallMode.ADOPT_OR_REPLACE
     }
@@ -344,7 +349,7 @@ private class InstallPlan(private val destination: Destination, private val path
 
     // Check the new layout before trying to traverse an obsolete ancestor.
     fun recoveryPath(path: String): Path? =
-        if (destination.layoutChanged(path, paths.key(path), paths)) null else destination.resolveBook(path)
+        if (destination.layoutChanged(path, paths.key(path), paths)) null else destination.bookPath(path)
 
     fun finish() {
         if (creations.isNotEmpty()) records.clearCreations()
@@ -469,19 +474,26 @@ private fun Destination.finishRemoval(path: String) {
     Files.delete(retired)
 }
 
-// Once the user has moved a conflicting file or directory aside, the old file
-// cannot still be there. Forget its row before indexing anything in the new layout.
+// Check the requested spelling first. If it can take the new shape while the old
+// spelling still has the opposite kind, the volume stores the names separately.
 private fun Destination.layoutChanged(path: String, name: String, paths: ManifestPaths): Boolean {
-    if (name in paths.directories) {
-        val directory = resolveBook(path)
+    val requestedDirectory = paths.directories[name]
+    if (requestedDirectory != null) {
+        val directory = resolveBook(requestedDirectory)
         val attrs = attributes(directory)
         require(attrs == null || attrs.isDirectory) { "Expected a directory at $directory" }
-    } else {
-        val file = resolveBook(paths.fileAbove(name) ?: return false)
-        val attrs = attributes(file)
-        require(attrs == null || attrs.isRegularFile) { "Expected a regular file at $file" }
+        return path == requestedDirectory || bookPath(path)?.let(::attributes)?.isRegularFile != true
     }
-    return true
+
+    val requestedFile = paths.fileAbove(name) ?: return false
+    val file = resolveBook(requestedFile)
+    val attrs = attributes(file)
+    require(attrs == null || attrs.isRegularFile) { "Expected a regular file at $file" }
+    if (path.startsWith("$requestedFile/")) return true
+    // Case mapping can change the length of each component.
+    val depth = requestedFile.count { it == '/' } + 1
+    val oldDirectory = components(path).take(depth).joinToString("/")
+    return bookPath(oldDirectory)?.let(::attributes)?.isDirectory != true
 }
 
 private fun sameRegularFile(a: Path, b: Path): Boolean =
@@ -510,8 +522,8 @@ private fun Destination.reconcileSpellings(
                 missing.add(path)
                 continue
             }
-            val old = names[path] ?: resolveBook(path)
-            if (attributes(old) == null) {
+            val old = names[path] ?: bookPath(path)
+            if (old == null || attributes(old) == null) {
                 missing.add(path)
                 continue
             }

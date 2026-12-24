@@ -256,6 +256,43 @@ class SpellingTest {
         assertEquals("mine", note.readText())
     }
 
+    @Test fun aDistinctParentCanBeAFileWhileTheOtherSpellingIsADirectory() {
+        val folder = "Stra\u00dfe/book"
+        val file = "Strasse"
+        for ((old, next) in listOf(folder to file, file to folder)) {
+            onCard { card ->
+                card.sync(old, "original")
+                card.interruptAddition(next)
+                card.sync(old, "original")
+                card.sync(next, "replacement")
+                assertFalse(Files.exists(card.resolve("Books/$old")))
+                card.openIndex { assertEquals(setOf(next), it.records.entries().keys) }
+            }
+        }
+    }
+
+    @Test fun aRealFolderConflictStillStopsSyncUnderAnotherSpelling() {
+        for ((old, next) in listOf("Book" to "book/chapter", "Book/chapter" to "book")) {
+            onCard { card ->
+                card.sync(old, "story")
+                assertThrows(IllegalArgumentException::class.java) { card.sync(next, "replacement") }
+                assertEquals("story", card.resolve("Books/$old").readText())
+                card.openIndex { assertEquals(setOf(old), it.records.entries().keys) }
+            }
+        }
+    }
+
+    @Test fun aFileBlockingAnObsoleteReservationDoesNotBlockADistinctBook() = onCard { card ->
+        card.interruptAddition("Stra\u00dfe/book")
+        val parent = card.resolve("Books/Stra\u00dfe")
+        Files.delete(parent)
+        Files.write(parent, "reader note".toByteArray())
+        val folder = Files.createDirectory(card.resolve("Books/Strasse"))
+        Files.write(folder.resolve("book"), "existing".toByteArray())
+        card.sync("Strasse/book", "existing")
+        assertEquals("reader note", parent.readText())
+    }
+
     @Test fun anUpgradeKeepsAnOlderReservationForTheWholeCaseGroup() = onCard { card ->
         val root = Files.createDirectory(card.resolve("Books"))
         val stage = Files.createTempDirectory(root, ".synanc-")
