@@ -219,6 +219,10 @@ Tap **Settings** to change either one. You can sync directly from there or tap *
 to check the destination first. A Mac's local hostname usually survives an IP change.
 If you saved an IP, run `synanc pairing` and use **Browse** in Settings to refresh the address.
 
+Use Page Up and Page Down to move through long screens or the nearby laptop list.
+If the reader's side buttons change the volume, enable **Use volume buttons to turn pages**
+during pairing or in **Settings**. This applies only inside synanc.
+
 Use separate destination folders. For example, if synanc already manages `Books`, it refuses
 to manage `Books/Shelf` separately because both indexes could claim the same files.
 

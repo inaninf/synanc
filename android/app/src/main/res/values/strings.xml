@@ -34,6 +34,7 @@
     <string name="select_volume">Select a storage volume</string>
     <string name="missing_volume">Storage volume unavailable. Select a volume before syncing.</string>
     <string name="folder">Book folder on this volume</string>
+    <string name="volume_paging">Use volume buttons to turn pages</string>
     <string name="recheck">Recheck previously synced files</string>
     <string name="show_details">Show details</string>
     <string name="hide_details">Hide details</string>

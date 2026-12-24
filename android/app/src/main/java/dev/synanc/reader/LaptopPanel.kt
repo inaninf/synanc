@@ -102,7 +102,8 @@ internal class LaptopPanel(
         activity.window.insetsController?.hide(WindowInsets.Type.ime())
         val network = wifi() ?: return status.setText(R.string.wifi_required)
         status.text = ""
-        nearby = NearbyLaptops(activity, network, mode == Mode.ShortCode) { selected ->
+        val volumePaging = prefs.getBoolean(VOLUME_PAGING, false)
+        nearby = NearbyLaptops(activity, network, mode == Mode.ShortCode, volumePaging) { selected ->
             address.setText(selected)
             address.setSelection(selected.length)
             if (!paired) code.requestFocus()

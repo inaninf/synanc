@@ -14,6 +14,7 @@ internal class NearbyLaptops(
     private val activity: Activity,
     private val network: Network,
     private val forPairing: Boolean,
+    private val volumePaging: Boolean,
     private val choose: (String) -> Unit,
 ) : NsdManager.DiscoveryListener {
     private val manager = activity.getSystemService(NsdManager::class.java)
@@ -40,6 +41,9 @@ internal class NearbyLaptops(
         status = dialog.requireViewById(R.id.search_status)
         list = dialog.requireViewById(R.id.laptops)
         list.adapter = names
+        dialog.setOnKeyListener { _, _, event ->
+            list.handlePageKey(event, volumePaging, list::scrollListBy)
+        }
         list.setOnItemClickListener { _, _, position, _ ->
             if (browsing) services[names.getItem(position)]?.let { resolve(it) }
         }

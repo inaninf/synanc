@@ -106,9 +106,16 @@
         </LinearLayout>
 
         <CheckBox
-            android:id="@+id/verify"
+            android:id="@+id/volume_paging"
             style="@style/ReaderOption"
             android:layout_marginTop="12dp"
+            android:saveEnabled="false"
+            android:text="@string/volume_paging" />
+
+        <CheckBox
+            android:id="@+id/verify"
+            style="@style/ReaderOption"
+            android:layout_marginTop="8dp"
             android:text="@string/recheck" />
 
         <Button

@@ -15,6 +15,7 @@ import android.os.storage.StorageManager
 import android.os.storage.StorageVolume
 import android.provider.Settings
 import android.text.format.Formatter
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewTreeObserver
 import android.view.WindowInsets
@@ -59,6 +60,12 @@ class MainActivity : Activity() {
         volume = findViewById(R.id.volume)
         folder = findViewById(R.id.folder)
         verify = findViewById(R.id.verify)
+        findViewById<CheckBox>(R.id.volume_paging).apply {
+            isChecked = prefs.getBoolean(VOLUME_PAGING, false)
+            setOnCheckedChangeListener { _, checked ->
+                prefs.edit().putBoolean(VOLUME_PAGING, checked).apply()
+            }
+        }
         settings = findViewById(R.id.settings)
         sync = findViewById(R.id.sync)
         cancel = findViewById(R.id.cancel_sync)
@@ -100,6 +107,13 @@ class MainActivity : Activity() {
         if (activeSync != null) return
         showVolumes(selectedVolume()?.directory?.toString())
         render()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val handled = scroll.handlePageKey(event, prefs.getBoolean(VOLUME_PAGING, false)) {
+            scroll.scrollBy(0, it)
+        }
+        return handled || super.dispatchKeyEvent(event)
     }
 
     private fun showVersions() {
@@ -146,6 +160,7 @@ class MainActivity : Activity() {
         show(R.id.laptop_panel, !running && (!laptop.paired || editing))
         show(R.id.summary, ready && !editing)
         show(R.id.book_settings, ready && editing)
+        show(R.id.volume_paging, !running && (editing || !laptop.paired))
         show(R.id.verify, ready)
         show(R.id.sync, ready)
         show(R.id.run_progress, running)
