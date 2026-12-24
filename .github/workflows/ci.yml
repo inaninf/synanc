@@ -49,6 +49,17 @@ jobs:
                   cargo fmt --all --check
                   cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
+            - name: Cache Android dependencies
+              uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+              with:
+                  # Robolectric fetches the Android framework outside Gradle.
+                  path: |
+                      ~/.gradle/caches/modules-2/files-*
+                      ~/.gradle/caches/modules-2/metadata-*
+                      ~/.m2/repository/org/robolectric/android-all-instrumented
+                  key: android-deps-${{ hashFiles('android/**/*.gradle.kts', 'android/**/gradle*.properties') }}
+                  restore-keys: android-deps-
+
             - name: Run Rust, Python and Android tests with a loopback server
               run: just test
 
