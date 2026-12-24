@@ -124,8 +124,12 @@ pub fn readiness(state: &Path, configured: SocketAddr) -> Result<Readiness> {
         Err(TryLockError::WouldBlock) => {}
         Err(e) => return Err(e.into()),
     }
-    // Earlier servers wrote only the address. Still report where they are listening.
     let record = io::read_to_string(file)?;
+    // mark_ready takes the lock before writing the address. A poll can land in between.
+    if record.is_empty() {
+        return Ok(Readiness::Stopped);
+    }
+    // Earlier servers wrote only the address. Still report where they are listening.
     let (address, running) = record.split_once(' ').unwrap_or((&record, ""));
     let address = address.parse().context("reading live server address")?;
     if address == configured

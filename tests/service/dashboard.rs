@@ -234,6 +234,41 @@ fn preview_and_pair_against_an_installed_service() -> Result<()> {
 }
 
 #[test]
+fn status_reports_startup_before_the_address_is_written() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let address = TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+    fixture.success(&[
+        "install",
+        "Reader's books & notes",
+        "--listen",
+        &address.to_string(),
+    ])?;
+    let ui = Dashboard::open(&fixture)?;
+
+    // Hold startup between truncating ready.lock and writing the listener address.
+    let mut ready = File::create(fixture.state().join("ready.lock"))?;
+    ready.lock()?;
+    assert!(fixture.success(&["status"])?.contains("Not ready"));
+    let waiting = ui.action("status", 200)?;
+    assert_eq!(waiting["status"], "waiting");
+    assert!(waiting["live"].is_null());
+    ui.action("pair", 409)?;
+
+    write!(ready, "invalid")?;
+    let malformed = fixture.command(&["status"])?;
+    assert!(!malformed.status.success());
+    assert!(String::from_utf8_lossy(&malformed.stderr).contains("reading live server address"));
+    ready.set_len(0)?;
+    drop(ready);
+
+    let _server = fixture.start_installed()?;
+    let status = ui.action("status", 200)?;
+    assert_eq!(status["status"], "ready");
+    assert_eq!(status["live"], address.to_string());
+    Ok(())
+}
+
+#[test]
 fn ordinary_status_polls_do_not_keep_an_abandoned_code_alive() -> Result<()> {
     let fixture = Fixture::new()?;
     let address = TcpListener::bind("127.0.0.1:0")?.local_addr()?;
