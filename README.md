@@ -318,8 +318,10 @@ Keep the hidden `.synanc-*` staging folder in place. If it disappears, the reade
 its index by checking matching files and leaves unrecognized copies alone. An upgrade from
 an older index also preserves files whose ownership was unclear after an interruption.
 
-Later syncs compare one laptop manifest with the reader's private SQLite index. The laptop checks
-file metadata and hashes only files whose metadata changed. The reader trusts previously installed
+Later syncs compare one laptop manifest with the reader's private SQLite index. The laptop hashes
+only files whose metadata changed. Before publishing the manifest, it rechecks the metadata of
+the files, directories and ignore rules it used. If a change interrupts the scan, let the laptop
+finish updating the library and sync again. The reader trusts previously installed
 files and fetches changed content. Select "Recheck previously synced files" to repair books
 edited or deleted on the reader.
 

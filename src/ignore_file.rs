@@ -1,4 +1,4 @@
-use super::{Catalog, check_root, file_stamp, open_relative};
+use super::{Catalog, ScanInput, check_root, file_stamp, open_relative};
 use anyhow::{Context, Result, ensure};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use rustix::fs::{
@@ -118,11 +118,13 @@ impl Catalog {
         Ok(Some(open_relative(&self.directory, Path::new(NAME))?))
     }
 
-    pub(super) fn load_ignore(&self) -> Result<Gitignore> {
+    pub(super) fn load_ignore(&self) -> Result<(Gitignore, Option<ScanInput>)> {
         let Some(file) = self.open_ignore()? else {
-            return Ok(Gitignore::empty());
+            return Ok((Gitignore::empty(), None));
         };
-        parse(&io::read_to_string(file).context("reading .synancignore")?)
+        let input = ScanInput::observe(Path::new(NAME), &file.metadata()?)?;
+        let rules = parse(&io::read_to_string(file).context("reading .synancignore")?)?;
+        Ok((rules, Some(input)))
     }
 
     /// Return the original text even when a malformed rule prevents scanning.

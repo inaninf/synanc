@@ -48,9 +48,32 @@ pub struct Preview {
     pub missing: Vec<String>,
 }
 
-struct SourceFile {
+struct ScanInput {
     relative: PathBuf,
     stamp: String,
+}
+
+impl ScanInput {
+    fn observe(relative: &Path, metadata: &Metadata) -> Result<Self> {
+        #[cfg(target_os = "linux")]
+        wait_for_stable_ctime(metadata)?;
+        Ok(Self {
+            relative: relative.to_owned(),
+            stamp: file_stamp(metadata),
+        })
+    }
+
+    fn check(&self, root: &Path) -> Result<()> {
+        let path = root.join(&self.relative);
+        let current = fs::symlink_metadata(&path)
+            .with_context(|| format!("rechecking {} after scan", path.display()))?;
+        ensure!(
+            file_stamp(&current) == self.stamp,
+            "library changed during scan at {}, try again",
+            path.display()
+        );
+        Ok(())
+    }
 }
 
 struct CachedDigest {
@@ -63,7 +86,7 @@ pub struct Catalog {
     directory: File,
     db: Connection,
     library: String,
-    by_digest: HashMap<String, SourceFile>,
+    by_digest: HashMap<String, ScanInput>,
 }
 
 impl Catalog {
@@ -179,12 +202,14 @@ impl Catalog {
     ) -> Result<(Manifest, ScanStats)> {
         checkpoint()?;
         check_root(&self.root, &self.directory)?;
-        let rules = self.load_ignore()?;
+        // Observe the root before opening the rules, including when the file is absent.
+        let root = ScanInput::observe(Path::new(""), &self.directory.metadata()?)?;
+        let (rules, rule_file) = self.load_ignore()?;
+        let mut directories = vec![root];
         let tx = self.db.transaction()?;
         let mut unseen = cached_digests(&tx)?;
         let mut manifest_paths = HashSet::new();
-        let mut by_digest = HashMap::new();
-        let mut files = Vec::new();
+        let mut books = Vec::new();
         let mut stats = ScanStats::default();
 
         let mut walker = WalkDir::new(&self.root)
@@ -205,6 +230,10 @@ impl Catalog {
                 }
                 continue;
             }
+            if is_dir {
+                directories.push(ScanInput::observe(relative, &entry.metadata()?)?);
+                continue;
+            }
             if !entry.file_type().is_file() {
                 continue;
             }
@@ -220,17 +249,15 @@ impl Catalog {
 
             let metadata = entry.metadata()?;
             let size = metadata.len();
-            let stamp = file_stamp(&metadata);
+            let input = ScanInput::observe(relative, &metadata)?;
             let sha256 = match unseen.remove(&logical) {
-                Some(cached) if cached.stamp == stamp => cached.sha256,
+                Some(cached) if cached.stamp == input.stamp => cached.sha256,
                 _ => {
-                    #[cfg(target_os = "linux")]
-                    wait_for_stable_ctime(&metadata)?;
                     let source = open_relative(&self.directory, relative)?;
-                    let digest = hash_file(source, &logical, size, &stamp, checkpoint)?;
+                    let digest = hash_file(source, &logical, size, &input.stamp, checkpoint)?;
                     tx.execute(
                         "INSERT OR REPLACE INTO digests VALUES (?1, ?2, ?3)",
-                        params![logical, stamp, digest],
+                        params![logical, input.stamp, digest],
                     )?;
                     stats.hashed_files += 1;
                     stats.hashed_bytes += size;
@@ -238,22 +265,30 @@ impl Catalog {
                 }
             };
 
-            by_digest
-                .entry(sha256.clone())
-                .or_insert_with(|| SourceFile {
-                    relative: relative.to_owned(),
-                    stamp,
-                });
-            files.push(Entry {
+            let book = Entry {
                 path: logical,
                 size,
                 sha256,
-            });
+            };
+            books.push((book, input));
         }
 
-        // An unmount during the walk must not look like a mass deletion.
-        check_root(&self.root, &self.directory)?;
         let ignored = reconcile_missing_paths(&tx, &rules, unseen, checkpoint)?;
+        // A move into an already visited directory can evade both listings.
+        // Check every input after the walk, before deduplicating identical books.
+        for input in rule_file.into_iter().chain(directories) {
+            checkpoint()?;
+            input.check(&self.root)?;
+        }
+        let mut by_digest = HashMap::new();
+        let mut files = Vec::with_capacity(books.len());
+        for (book, input) in books {
+            checkpoint()?;
+            input.check(&self.root)?;
+            by_digest.entry(book.sha256.clone()).or_insert(input);
+            files.push(book);
+        }
+        check_root(&self.root, &self.directory)?;
         tx.commit()?;
 
         self.by_digest = by_digest;
@@ -362,7 +397,7 @@ fn reconcile_missing_paths(
 }
 
 // Linux can assign the same ctime to two writes within one coarse clock tick.
-// Hash after that tick so a later same-size edit cannot reuse the cached stamp.
+// Observe contents after that tick so a later edit cannot reuse the stamp.
 #[cfg(target_os = "linux")]
 fn wait_for_stable_ctime(metadata: &Metadata) -> Result<()> {
     use rustix::time::{ClockId::RealtimeCoarse, clock_getres, clock_gettime};
@@ -445,9 +480,103 @@ fn open_relative(root: &File, relative: &Path) -> Result<File> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
     use std::io::Seek;
     use std::os::unix::fs::symlink;
     use tempfile::tempdir;
+
+    // Inject the same edit at every checkpoint in a warm scan. An error is safe,
+    // as is publishing either side of the edit, provided a stable retry succeeds.
+    fn edit_during_scan(
+        prepare: impl Fn(&Path) -> Result<()>,
+        edit: impl Fn(&Path) -> Result<()>,
+        check: impl Fn(&Manifest),
+    ) -> Result<()> {
+        for at in 0.. {
+            let root = tempdir()?;
+            prepare(root.path())?;
+            let mut catalog = Catalog::open(root.path(), Connection::open_in_memory()?)?;
+            catalog.scan()?;
+            let count = Cell::new(0);
+            let result = catalog.scan_with_checkpoints(&|| {
+                if count.replace(count.get() + 1) == at {
+                    edit(root.path()).unwrap();
+                }
+                Ok(())
+            });
+            if count.get() <= at {
+                result?;
+                break;
+            }
+            if let Ok((manifest, _)) = result {
+                check(&manifest);
+            }
+            check(&catalog.scan()?.0);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn moving_between_shelves_during_a_scan_never_loses_or_duplicates_a_book() -> Result<()> {
+        for (from, to) in [("a/book", "b/book"), ("b/book", "a/book")] {
+            edit_during_scan(
+                |root| {
+                    fs::create_dir(root.join("a"))?;
+                    fs::create_dir(root.join("b"))?;
+                    fs::write(root.join(from), b"book")?;
+                    Ok(())
+                },
+                |root| Ok(fs::rename(root.join(from), root.join(to))?),
+                |manifest| assert_eq!(manifest.files.len(), 1),
+            )?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn changing_both_copies_during_a_scan_cannot_publish_impossible_editions() -> Result<()> {
+        // The two paths initially share a blob. Either one might be visited first.
+        for (first, second) in [(0, 1), (1, 0)] {
+            let names = ["a", "b"];
+            edit_during_scan(
+                |root| {
+                    for name in names {
+                        fs::write(root.join(name), b"old")?;
+                    }
+                    Ok(())
+                },
+                |root| {
+                    fs::write(root.join(names[first]), b"updated")?;
+                    fs::write(root.join(names[second]), b"updated")?;
+                    Ok(())
+                },
+                |manifest| {
+                    assert!(manifest.files[first].size >= manifest.files[second].size);
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn ignoring_then_removing_during_a_scan_never_authorizes_deletion() -> Result<()> {
+        edit_during_scan(
+            |root| {
+                fs::create_dir(root.join("shelf"))?;
+                fs::write(root.join("shelf/book"), b"book")?;
+                fs::write(root.join(".synancignore"), b"other\n")?;
+                Ok(())
+            },
+            |root| {
+                fs::write(root.join(".synancignore"), b"shelf\n")?;
+                fs::remove_file(root.join("shelf/book"))?;
+                Ok(())
+            },
+            |manifest| {
+                assert!(manifest.files.len() == 1 || manifest.ignored == ["shelf/book"]);
+            },
+        )
+    }
 
     #[test]
     fn preview_compares_cached_content_without_publishing_changes() -> Result<()> {
