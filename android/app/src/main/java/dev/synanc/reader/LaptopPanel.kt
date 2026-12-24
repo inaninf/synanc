@@ -20,7 +20,7 @@ internal class LaptopPanel(
     private val prefs: SharedPreferences,
     private val worker: Executor,
     private val wifi: () -> Network?,
-    private val showSettings: (Boolean) -> Unit,
+    private val onModeChanged: () -> Unit,
 ) {
     private enum class Mode { ShortCode, LongCode, Paired }
 
@@ -33,7 +33,7 @@ internal class LaptopPanel(
     private val status = activity.findViewById<TextView>(R.id.status)
     private var nearby: NearbyLaptops? = null
     private var pending: Attempt? = null
-    private var mode = Mode.ShortCode
+    private var mode = if (prefs.contains("pairing")) Mode.Paired else Mode.ShortCode
 
     val paired get() = mode == Mode.Paired
     val host get() = address.text.toString().trim()
@@ -48,10 +48,11 @@ internal class LaptopPanel(
             stop()
             show(if (prefs.contains("pairing")) Mode.Paired else mode)
         }
-        show(if (prefs.contains("pairing")) Mode.Paired else Mode.ShortCode)
+        show(mode)
     }
 
     private fun show(next: Mode) {
+        val switched = mode != next
         mode = next
         val short = next == Mode.ShortCode
         address.setText(if (paired) prefs.getString("address", "") else "")
@@ -78,10 +79,10 @@ internal class LaptopPanel(
             Mode.Paired -> R.string.pair_again
         })
         setEditingEnabled(true)
-        showSettings(paired)
+        if (switched) onModeChanged()
     }
 
-    fun setEditingEnabled(enabled: Boolean) {
+    private fun setEditingEnabled(enabled: Boolean) {
         for (field in listOf(address, browse, code, pair, change)) field.isEnabled = enabled
         val canCancel = !paired && (prefs.contains("pairing") || pending != null)
         cancel.visibility = if (canCancel) View.VISIBLE else View.GONE

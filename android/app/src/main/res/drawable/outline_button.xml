@@ -1,0 +1,13 @@
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_pressed="true" android:drawable="@android:color/darker_gray" />
+    <item android:state_focused="true">
+        <shape>
+            <stroke android:width="3dp" android:color="@android:color/black" />
+        </shape>
+    </item>
+    <item>
+        <shape>
+            <stroke android:width="1dp" android:color="@android:color/black" />
+        </shape>
+    </item>
+</selector>

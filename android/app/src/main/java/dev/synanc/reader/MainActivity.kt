@@ -16,6 +16,7 @@ import android.os.storage.StorageVolume
 import android.provider.Settings
 import android.text.format.Formatter
 import android.view.View
+import android.view.ViewTreeObserver
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.ArrayAdapter
@@ -23,6 +24,7 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
 import java.net.Proxy
@@ -35,15 +37,21 @@ class MainActivity : Activity() {
     private lateinit var volume: Spinner
     private var volumes = emptyList<StorageVolume>()
     private lateinit var verify: CheckBox
-    private lateinit var showTimings: CheckBox
+    private lateinit var scroll: ScrollView
+    private lateinit var settings: Button
     private lateinit var sync: Button
+    private lateinit var cancel: Button
     private lateinit var status: TextView
+    private lateinit var timingsText: TextView
+    private var editing = false
+    private var detailsOpen = false
     private var activeSync: Remote? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.reader)
-        findViewById<View>(R.id.scroll).setOnApplyWindowInsetsListener { view, insets ->
+        scroll = findViewById(R.id.scroll)
+        scroll.setOnApplyWindowInsetsListener { view, insets ->
             val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
             insets
@@ -51,17 +59,30 @@ class MainActivity : Activity() {
         volume = findViewById(R.id.volume)
         folder = findViewById(R.id.folder)
         verify = findViewById(R.id.verify)
-        showTimings = findViewById(R.id.timings)
+        settings = findViewById(R.id.settings)
         sync = findViewById(R.id.sync)
+        cancel = findViewById(R.id.cancel_sync)
         status = findViewById(R.id.status)
-        laptop = LaptopPanel(this, prefs, worker, ::wifi, ::showSyncSettings)
+        timingsText = findViewById(R.id.timings)
+        laptop = LaptopPanel(this, prefs, worker, ::wifi) {
+            timingsText.text = ""
+            showSettings(laptop.paired)
+        }
         folder.setText(prefs.getString("folder", "Books"))
-        if (laptop.paired) status.text = prefs.getString("lastResult", "")
+        if (laptop.paired) {
+            status.text = prefs.getString("lastResult", "")
+            editing = savedInstanceState?.getBoolean("editing") == true
+            savedInstanceState?.getString("address")?.let { findViewById<EditText>(R.id.address).setText(it) }
+        }
+        settings.setOnClickListener { showSettings(!editing) }
+        findViewById<Button>(R.id.show_details).setOnClickListener { toggleDetails() }
+        cancel.setOnClickListener { cancelSync() }
         sync.setOnClickListener {
+            if (activeSync != null) return@setOnClickListener
             window.insetsController?.hide(WindowInsets.Type.ime())
             when {
-                activeSync != null -> cancelSync()
                 !Environment.isExternalStorageManager() -> requestFileAccess()
+                !editing && selectedVolume() == null -> showSettings(true)
                 else -> startSync()
             }
         }
@@ -71,14 +92,14 @@ class MainActivity : Activity() {
         } else {
             showVolumes(savedInstanceState.getString("volume"))
         }
+        render()
     }
 
     override fun onResume() {
         super.onResume()
-        if (activeSync == null && laptop.paired) {
-            showSyncSettings(true)
-        }
-        showVolumes(selectedDirectory()?.toString())
+        if (activeSync != null) return
+        showVolumes(selectedVolume()?.directory?.toString())
+        render()
     }
 
     private fun showVersions() {
@@ -90,15 +111,78 @@ class MainActivity : Activity() {
             if (server == null) reader else reader + "\n" + getString(R.string.last_server, server)
     }
 
-    private fun showSyncSettings(visible: Boolean) {
-        showVersions()
-        findViewById<View>(R.id.book_settings).visibility = if (visible) View.VISIBLE else View.GONE
+    private fun showSettings(open: Boolean) {
+        window.insetsController?.hide(WindowInsets.Type.ime())
+        editing = open
+        detailsOpen = false
+        render()
+        scroll.scrollTo(0, 0)
+    }
+
+    private fun toggleDetails() {
+        detailsOpen = !detailsOpen
+        render()
+        if (!detailsOpen) return
+        val details = findViewById<View>(R.id.details)
+        // The hidden panel has no bounds until the next layout.
+        details.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                details.viewTreeObserver.removeOnPreDrawListener(this)
+                if (details.isShown) {
+                    details.requestRectangleOnScreen(Rect(0, 0, details.width, details.height), true)
+                }
+                return true
+            }
+        })
+    }
+
+    private fun render() {
+        val running = activeSync != null
+        val ready = laptop.paired && !running
+        fun show(id: Int, visible: Boolean) {
+            findViewById<View>(id).visibility = if (visible) View.VISIBLE else View.GONE
+        }
+        show(R.id.settings, ready)
+        show(R.id.laptop_panel, !running && (!laptop.paired || editing))
+        show(R.id.summary, ready && !editing)
+        show(R.id.book_settings, ready && editing)
+        show(R.id.verify, ready)
+        show(R.id.sync, ready)
+        show(R.id.run_progress, running)
+        show(R.id.cancel_sync, running)
+        show(R.id.show_details, ready)
+        show(R.id.details, !running && (!laptop.paired || detailsOpen))
+        show(R.id.timings, ready && timingsText.text.isNotEmpty())
+        status.minLines = if (running) 3 else 1
+        status.textSize = if (running) 20f else 18f
         status.hint = null
-        if (visible) {
-            val allowed = Environment.isExternalStorageManager()
-            sync.setText(if (allowed) R.string.sync else R.string.permission)
-            if (!allowed) status.text = ""
-            status.hint = if (allowed) null else getString(R.string.permission_reason)
+        if (running) return
+        showVersions()
+        if (ready) renderReady()
+    }
+
+    private fun renderReady() {
+        settings.setText(if (editing) R.string.done else R.string.settings)
+        findViewById<Button>(R.id.show_details)
+            .setText(if (detailsOpen) R.string.hide_details else R.string.show_details)
+        val selected = selectedVolume()
+        if (!editing) {
+            findViewById<TextView>(R.id.laptop_summary).text = laptop.host
+            findViewById<TextView>(R.id.destination_summary).text = when {
+                selected != null -> getString(R.string.folder_summary, selected.getDescription(this), folder.text)
+                prefs.contains("volume") -> getString(R.string.missing_volume)
+                else -> getString(R.string.select_volume)
+            }
+        }
+        val allowed = Environment.isExternalStorageManager()
+        sync.setText(when {
+            !allowed -> R.string.permission
+            !editing && selected == null -> R.string.choose_storage
+            else -> R.string.sync
+        })
+        if (!allowed) {
+            status.text = ""
+            status.setHint(R.string.permission_reason)
         }
     }
 
@@ -114,16 +198,17 @@ class MainActivity : Activity() {
         }
         val index = volumes.indexOfFirst { it.directory.toString() == requested }
         volume.setSelection(if (autoSelect && volumes.size == 1) 1 else index + 1)
-        if (laptop.paired && requested != null && index < 0) {
-            status.setText(R.string.missing_volume)
-        }
     }
 
-    private fun selectedDirectory() = volumes.getOrNull(volume.selectedItemPosition - 1)?.directory
+    private fun selectedVolume() = volumes.getOrNull(volume.selectedItemPosition - 1)
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        outState.putString("volume", selectedDirectory()?.toString())
+        outState.putString("volume", selectedVolume()?.directory?.toString())
+        if (laptop.paired) {
+            outState.putBoolean("editing", editing)
+            outState.putString("address", laptop.host)
+        }
     }
 
     override fun onPause() {
@@ -148,8 +233,8 @@ class MainActivity : Activity() {
     private fun cancelSync() {
         val remote = activeSync ?: return
         remote.cancel()
-        sync.setText(R.string.stopping)
-        sync.isEnabled = false
+        cancel.setText(R.string.stopping)
+        cancel.isEnabled = false
     }
 
     private fun showProgress(remote: Remote, message: String, item: Progress) {
@@ -159,17 +244,36 @@ class MainActivity : Activity() {
         findViewById<TextView>(R.id.overall).text = getString(R.string.overall, item.overallPercent)
         val file = findViewById<TextView>(R.id.current_file)
         file.text = item.path
-        if (file.visibility == View.VISIBLE) return
-        findViewById<View>(R.id.run_progress).visibility = View.VISIBLE
         file.visibility = View.VISIBLE
-        file.post {
-            if (activeSync === remote) file.requestRectangleOnScreen(Rect(0, 0, file.width, file.height))
-        }
     }
 
-    private fun setEditingEnabled(enabled: Boolean) {
-        laptop.setEditingEnabled(enabled)
-        for (field in listOf(volume, folder, verify, showTimings)) field.isEnabled = enabled
+    private fun beginProgress(remote: Remote) {
+        activeSync = remote
+        editing = false
+        detailsOpen = false
+        cancel.isEnabled = true
+        cancel.setText(R.string.cancel)
+        findViewById<ProgressBar>(R.id.meter).progress = 0
+        findViewById<TextView>(R.id.overall).setText(R.string.preparing)
+        findViewById<View>(R.id.current_file).visibility = View.INVISIBLE
+        status.setText(R.string.loading)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        render()
+        scroll.scrollTo(0, 0)
+    }
+
+    private fun finishProgress(result: String, timings: SyncTimings) {
+        activeSync = null
+        if (isDestroyed) return
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        findViewById<TextView>(R.id.current_file).apply {
+            visibility = View.GONE
+            text = ""
+        }
+        status.text = result
+        timingsText.text = formatTimings(timings)
+        render()
+        scroll.scrollTo(0, 0)
     }
 
     private fun wifi(): Network? {
@@ -193,8 +297,10 @@ class MainActivity : Activity() {
     }
 
     private fun startSync() {
+        timingsText.text = ""
+        timingsText.visibility = View.GONE
         try {
-            val selected = selectedDirectory() ?: error("Select a mounted storage volume")
+            val selected = selectedVolume()?.directory ?: error("Select a mounted storage volume")
             val folderName = folder.text.toString()
             components(folderName)
             val network = wifi() ?: return status.setText(R.string.wifi_required)
@@ -202,15 +308,10 @@ class MainActivity : Activity() {
             val code = requireNotNull(prefs.getString("pairing", null))
             val remote = Remote(host, code) { network.openConnection(it, Proxy.NO_PROXY) }
             val verifyAll = verify.isChecked
-            val includeTimings = showTimings.isChecked
             val timings = SyncTimings()
             prefs.edit().putString("folder", folderName)
                 .putString("volume", selected.toString()).apply()
-            activeSync = remote
-            setEditingEnabled(false)
-            sync.setText(R.string.cancel)
-            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            status.setText(R.string.loading)
+            beginProgress(remote)
             worker.execute {
                 val start = SystemClock.elapsedRealtime()
                 val result = try {
@@ -239,22 +340,7 @@ class MainActivity : Activity() {
                     if (remote.cancelled) getString(R.string.stopped) else e.message ?: e.javaClass.simpleName
                 }
                 prefs.edit().putString("lastResult", result).apply()
-                runOnUiThread {
-                    activeSync = null
-                    if (!isDestroyed) {
-                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                        setEditingEnabled(true)
-                        sync.isEnabled = true
-                        sync.setText(R.string.sync)
-                        showVersions()
-                        findViewById<View>(R.id.run_progress).visibility = View.GONE
-                        findViewById<TextView>(R.id.current_file).apply {
-                            visibility = View.GONE
-                            text = ""
-                        }
-                        status.text = if (includeTimings) "$result\n\n${formatTimings(timings)}" else result
-                    }
-                }
+                runOnUiThread { finishProgress(result, timings) }
             }
         } catch (e: Exception) {
             status.text = e.message ?: e.javaClass.simpleName

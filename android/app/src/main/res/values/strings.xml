@@ -1,5 +1,11 @@
 <resources>
     <string name="app_name">synanc</string>
+    <string name="settings">Settings</string>
+    <string name="done">Done</string>
+    <string name="laptop">Laptop</string>
+    <string name="destination">Book folder</string>
+    <string name="folder_summary">%1$s / %2$s</string>
+    <string name="choose_storage">Choose storage</string>
     <string name="address">Laptop address and port</string>
     <string name="browse">Browse</string>
     <string name="nearby">Nearby laptops</string>
@@ -29,7 +35,8 @@
     <string name="missing_volume">Storage volume unavailable. Select a volume before syncing.</string>
     <string name="folder">Book folder on this volume</string>
     <string name="recheck">Recheck previously synced files</string>
-    <string name="show_timings">Show sync timings</string>
+    <string name="show_details">Show details</string>
+    <string name="hide_details">Hide details</string>
     <string name="reader_version">Reader %1$s (build %2$d) &#183; Sync v%3$d</string>
     <string name="last_server">Last server %1$s</string>
     <string name="time_manifest">Manifest %1$d ms</string>
@@ -43,6 +50,7 @@
     <string name="cancel">Cancel</string>
     <string name="stopping">Stopping</string>
     <string name="stopped">Sync stopped. Tap Sync to resume.</string>
+    <string name="preparing">Preparing sync</string>
     <string name="loading">Reading the laptop library</string>
     <string name="overall">%1$d%% overall</string>
     <string name="recovering">Recovering interrupted sync</string>

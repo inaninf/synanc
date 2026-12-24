@@ -1,4 +1,5 @@
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/laptop_panel"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:orientation="vertical">
@@ -33,12 +34,9 @@
 
         <Button
             android:id="@+id/browse"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
+            style="@style/SecondaryAction"
             android:layout_marginStart="8dp"
-            android:minHeight="48dp"
-            android:text="@string/browse"
-            android:textAllCaps="false" />
+            android:text="@string/browse" />
     </LinearLayout>
 
     <LinearLayout

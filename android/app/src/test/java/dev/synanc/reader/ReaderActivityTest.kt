@@ -9,8 +9,12 @@ import android.os.Looper
 import android.os.Process
 import android.os.storage.StorageManager
 import android.view.View
+import android.view.View.MeasureSpec
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.Spinner
 import android.widget.TextView
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -22,6 +26,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.shadow.api.Shadow
@@ -95,18 +100,77 @@ class ReaderActivityTest {
     }
 
     private fun MainActivity.awaitResult(): String {
-        // The real worker posts the result and re-enables the address field on the UI thread.
+        // Pairing disables the address field. Sync replaces the form with the progress view.
         val address = findViewById<EditText>(R.id.address)
+        val progress = findViewById<View>(R.id.run_progress)
         val status = findViewById<TextView>(R.id.status)
         repeat(1000) {
             shadowOf(Looper.getMainLooper()).idle()
-            if (address.isEnabled) return status.text.toString()
+            if (address.isEnabled && !progress.isShown) return status.text.toString()
             Thread.sleep(10)
         }
         error("Reader did not finish: ${status.text}")
     }
 
+    @Test fun overviewFollowsEditsAcrossRecreationWithoutReplacingTheSavedLaptop() {
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
+            val originalScreen = controller.get()
+            assertEquals(original, originalScreen.findViewById<TextView>(R.id.laptop_summary).text)
+            assertEquals("Reader / Books", originalScreen.findViewById<TextView>(R.id.destination_summary).text)
+            assertTrue(originalScreen.findViewById<View>(R.id.verify).isShown)
+            assertFalse(originalScreen.findViewById<View>(R.id.address).isShown)
+            originalScreen.tap(R.id.settings)
+            assertFalse(originalScreen.findViewById<View>(R.id.summary).isShown)
+            assertTrue(originalScreen.findViewById<View>(R.id.browse).isShown)
+            originalScreen.findViewById<EditText>(R.id.address).setText(replacement)
+            originalScreen.findViewById<EditText>(R.id.folder).setText("Library/Novels")
+            originalScreen.findViewById<CheckBox>(R.id.verify).isChecked = true
+
+            controller.recreate()
+            val activity = controller.get()
+            assertTrue(activity.findViewById<View>(R.id.book_settings).isShown)
+            activity.tap(R.id.settings)
+            assertEquals(replacement, activity.findViewById<TextView>(R.id.laptop_summary).text)
+            assertEquals("Reader / Library/Novels", activity.findViewById<TextView>(R.id.destination_summary).text)
+            assertTrue(activity.findViewById<CheckBox>(R.id.verify).isChecked)
+            assertEquals(original, prefs.getString("address", null))
+        }
+    }
+
+    @Test fun missingSavedCardRequiresExplicitChoiceEvenWithOneOtherVolume() {
+        prefs.edit().putString("volume", "/storage/absent").commit()
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
+            val activity = controller.get()
+            val destination = activity.findViewById<TextView>(R.id.destination_summary)
+            val action = activity.findViewById<TextView>(R.id.sync)
+            assertTrue(destination.text.contains("unavailable"))
+            assertEquals("Choose storage", action.text)
+            activity.tap(R.id.sync)
+            val spinner = activity.findViewById<Spinner>(R.id.volume)
+            assertTrue(spinner.isShown)
+            assertEquals(0, spinner.selectedItemPosition)
+            assertEquals("/storage/absent", prefs.getString("volume", null))
+            spinner.setSelection(1)
+            activity.tap(R.id.settings)
+            assertEquals("Reader / Books", destination.text)
+            assertEquals("Sync", action.text)
+        }
+    }
+
+    // Reserve 72 dp of portrait height for the system bars and exercise enlarged text.
+    private fun MainActivity.assertFitsPortrait() {
+        val scroll = findViewById<ScrollView>(R.id.scroll)
+        scroll.setPadding(0, 0, 0, 0)
+        scroll.measure(MeasureSpec.makeMeasureSpec(632, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(768, MeasureSpec.EXACTLY))
+        scroll.layout(0, 0, 632, 768)
+        assertFalse(scroll.canScrollVertically(1) || scroll.canScrollVertically(-1))
+    }
+
+    @Config(qualifiers = "w632dp-h840dp-port-mdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Test fun progressShowsPendingFilesAndClearsWhenCancelledOrFinished() {
+        RuntimeEnvironment.setFontScale(1.5f)
         val content = "new edition".toByteArray()
         val name = "Fiction/A long series of nested folders/Volume 5/The next book.epub"
         val item = book(name, content)
@@ -132,8 +196,22 @@ class ReaderActivityTest {
             val status = activity.findViewById<TextView>(R.id.status)
             val file = activity.findViewById<TextView>(R.id.current_file)
             val meter = activity.findViewById<ProgressBar>(R.id.meter)
+            val details = activity.findViewById<View>(R.id.details)
+            val timings = activity.findViewById<TextView>(R.id.timings)
+            activity.assertFitsPortrait()
+            activity.tap(R.id.show_details)
+            assertTrue(details.isShown)
+            assertFalse(timings.isShown)
             activity.tap(R.id.sync)
             try {
+                assertFalse(details.isShown)
+                assertFalse(activity.findViewById<View>(R.id.sync).isShown)
+                assertFalse(activity.findViewById<View>(R.id.settings).isShown)
+                assertFalse(activity.findViewById<View>(R.id.summary).isShown)
+                assertTrue(activity.findViewById<View>(R.id.cancel_sync).isShown)
+                assertEquals("Preparing sync", activity.findViewById<TextView>(R.id.overall).text)
+                assertEquals(0, meter.progress)
+                activity.assertFitsPortrait()
                 assertTrue(requested.await(10, SECONDS))
                 shadowOf(Looper.getMainLooper()).idle()
                 assertTrue(status.text.toString().startsWith("Syncing file 1 of 1\nElapsed"))
@@ -142,17 +220,32 @@ class ReaderActivityTest {
                 assertEquals(50, meter.progress)
                 assertEquals("50% overall", activity.findViewById<TextView>(R.id.overall).text)
                 assertEquals(name, file.text.toString())
-                activity.tap(R.id.sync)
+                activity.assertFitsPortrait()
+                activity.tap(R.id.cancel_sync)
+                assertFalse(activity.findViewById<View>(R.id.cancel_sync).isEnabled)
             } finally {
                 release.countDown()
             }
             assertEquals("Sync stopped. Tap Sync to resume.", activity.awaitResult())
             assertFalse(file.isShown)
             assertFalse(meter.isShown)
+            assertFalse(details.isShown)
+            activity.tap(R.id.show_details)
+            assertTrue(timings.isShown)
+            assertTrue(timings.text.contains("Manifest"))
             assertTrue(activity.complete(R.id.sync).startsWith("Downloaded 1,"))
             assertFalse(file.isShown)
             assertFalse(meter.isShown)
             assertEquals("", file.text.toString())
+            assertTrue(activity.findViewById<View>(R.id.summary).isShown)
+            activity.assertFitsPortrait()
+            assertFalse(details.isShown)
+            assertEquals(status.text.toString(), prefs.getString("lastResult", null))
+            activity.tap(R.id.show_details)
+            assertTrue(timings.text.contains("Download and staging"))
+            assertFalse(timings.text.contains(name))
+            activity.tap(R.id.show_details)
+            assertFalse(timings.isShown)
             assertArrayEquals(content, storage.resolve("Books/$name").toFile().readBytes())
         }
     }
@@ -162,6 +255,7 @@ class ReaderActivityTest {
             val activity = controller.get()
             val address = activity.findViewById<EditText>(R.id.address)
             val versions = activity.findViewById<TextView>(R.id.versions)
+            activity.tap(R.id.settings)
             fun pair(
                 credential: String, version: Int, release: String? = null, http: Int = 200, files: String = "[]",
             ): String {
@@ -198,6 +292,8 @@ class ReaderActivityTest {
             }
 
             pair("b".repeat(64), 1, release = "5.1.0")
+            assertTrue(activity.findViewById<View>(R.id.book_settings).isShown)
+            assertTrue(activity.findViewById<View>(R.id.sync).isShown)
             assertEquals(replacement, prefs.getString("address", null))
             assertTrue(prefs.getString("pairing", null) == "b".repeat(64))
             assertEquals("5.1.0", prefs.getString("lastServerVersion", null))
@@ -256,7 +352,10 @@ class ReaderActivityTest {
 
         Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
             val activity = controller.get()
+            activity.tap(R.id.settings)
             activity.findViewById<EditText>(R.id.address).setText(replacement)
+            activity.tap(R.id.settings)
+            assertEquals(replacement, activity.findViewById<TextView>(R.id.laptop_summary).text)
             laptop.response = {
                 check(it.toString() == "https://$replacement/v1/manifest") { "Unexpected sync request" }
                 ManifestResponse(it, snapshot)

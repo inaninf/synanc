@@ -79,8 +79,8 @@ for the compatibility rules and how the reader distinguishes ignored files from 
 Different releases that speak the same protocol sync normally. When the reader detects
 a protocol mismatch, it tells you which side to update. Keep the saved pairing and try again afterward.
 
-The reader shows its build and protocol at the bottom of the screen, along with the last
-server version it received. Open **Help** in the dashboard to see the running server,
+Tap **Show details** on a paired reader to see its build, protocol and the last server
+version it received. Open **Help** in the dashboard to see the running server,
 its protocol and the last reader build seen since startup. Earlier builds omit version
 details.
 
@@ -190,7 +190,7 @@ another computer, login or tool during an update. Those installations do not sha
 
 1. Connect the laptop and reader to the same Wi-Fi. Click **Pair reader** in the dashboard
    or run `synanc pairing` and leave the terminal open. On a reader with a saved laptop,
-   tap Pair again to replace it.
+   tap **Settings** and then **Pair again** to replace it.
 2. Tap Browse, select the laptop, enter the eight digits and tap Pair laptop. For manual entry,
    use the laptop's local hostname or Wi-Fi IP and the **temporary port** shown on the laptop.
    The reader switches to the HTTPS port automatically. Pairing checks access to the library
@@ -214,8 +214,10 @@ shows a one-file step. The reader can repeat path checks and restarts an interru
 from the beginning. It skips files already verified and recorded unless the laptop copy
 changed or you selected **Recheck previously synced files**.
 
-For later syncs, just tap Sync. A Mac's local hostname usually survives an IP change. If you saved
-an IP, run `synanc pairing` and use Browse on the paired screen to refresh the address.
+For later syncs, check the laptop and book folder on the main screen and tap **Sync**.
+Tap **Settings** to change either one. You can sync directly from there or tap **Done**
+to check the destination first. A Mac's local hostname usually survives an IP change.
+If you saved an IP, run `synanc pairing` and use **Browse** in Settings to refresh the address.
 
 Use separate destination folders. For example, if synanc already manages `Books`, it refuses
 to manage `Books/Shelf` separately because both indexes could claim the same files.
@@ -329,8 +331,8 @@ finish updating the library and sync again. The reader trusts previously install
 files and fetches changed content. Select "Recheck previously synced files" to repair books
 edited or deleted on the reader.
 
-Select "Show sync timings" before syncing to see where the last attempt spent time, even
-if it stopped early. Manifest time includes the laptop scan, transfer and parsing. Local
+After a sync, tap **Show details** to see where the last attempt spent time, even if it
+stopped early. Manifest time includes the laptop scan, transfer and parsing. Local
 checks count bytes read to verify books. Downloads count received book bytes and include
 hashing and writing to staging. Planning and files covers path checks, moves and removals.
 Index and setup includes opening the folder and SQLite operations. The times do not overlap.
