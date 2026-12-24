@@ -157,6 +157,47 @@ class ReaderActivityTest {
         }
     }
 
+    @Test fun clearingASelectionDoesNotReportTheMountedVolumeAsMissing() {
+        prefs.edit().putString("volume", storage.toString()).commit()
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
+            val activity = controller.get()
+            activity.tap(R.id.settings)
+            val spinner = activity.findViewById<Spinner>(R.id.volume)
+            assertEquals(1, spinner.selectedItemPosition)
+            spinner.setSelection(0)
+            activity.tap(R.id.settings)
+            assertEquals("Select a storage volume", activity.findViewById<TextView>(R.id.destination_summary).text)
+            assertEquals("Choose storage", activity.findViewById<TextView>(R.id.sync).text)
+        }
+    }
+
+    @Test fun returningWhileSyncStopsRechecksTheMountedVolumes() {
+        val requested = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        laptop.response = { url ->
+            requested.countDown()
+            check(release.await(10, SECONDS))
+            ManifestResponse(url, """{"version":1,"library":"$library","ignored":[],"files":[]}""")
+        }
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
+            val activity = controller.get()
+            activity.tap(R.id.sync)
+            try {
+                assertTrue(requested.await(10, SECONDS))
+                controller.pause().stop()
+                shadowOf(context.getSystemService(StorageManager::class.java)).resetStorageVolumeList()
+                controller.restart().start().resume()
+                assertTrue(activity.findViewById<View>(R.id.run_progress).isShown)
+            } finally {
+                release.countDown()
+            }
+            assertTrue(activity.awaitResult().startsWith("Sync stopped"))
+            assertTrue(activity.findViewById<TextView>(R.id.destination_summary).text.contains("unavailable"))
+            assertEquals("Choose storage", activity.findViewById<TextView>(R.id.sync).text)
+            assertEquals(storage.toString(), prefs.getString("volume", null))
+        }
+    }
+
     // Reserve 72 dp of portrait height for the system bars and exercise enlarged text.
     private fun MainActivity.assertFitsPortrait() {
         val scroll = findViewById<ScrollView>(R.id.scroll)

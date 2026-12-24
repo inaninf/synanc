@@ -87,10 +87,10 @@ class MainActivity : Activity() {
         sync.setOnClickListener {
             if (activeSync != null) return@setOnClickListener
             window.insetsController?.hide(WindowInsets.Type.ime())
-            when {
-                !Environment.isExternalStorageManager() -> requestFileAccess()
-                !editing && selectedVolume() == null -> showSettings(true)
-                else -> startSync()
+            when (syncAction()) {
+                SyncAction.GrantAccess -> requestFileAccess()
+                SyncAction.ChooseStorage -> showSettings(true)
+                SyncAction.Sync -> startSync()
             }
         }
         if (savedInstanceState == null) {
@@ -104,9 +104,8 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        if (activeSync != null) return
         showVolumes(selectedVolume()?.directory?.toString())
-        render()
+        if (activeSync == null) render()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -153,14 +152,15 @@ class MainActivity : Activity() {
     private fun render() {
         val running = activeSync != null
         val ready = laptop.paired && !running
+        val setup = !running && (!laptop.paired || editing)
         fun show(id: Int, visible: Boolean) {
             findViewById<View>(id).visibility = if (visible) View.VISIBLE else View.GONE
         }
         show(R.id.settings, ready)
-        show(R.id.laptop_panel, !running && (!laptop.paired || editing))
+        show(R.id.laptop_panel, setup)
         show(R.id.summary, ready && !editing)
         show(R.id.book_settings, ready && editing)
-        show(R.id.volume_paging, !running && (editing || !laptop.paired))
+        show(R.id.volume_paging, setup)
         show(R.id.verify, ready)
         show(R.id.sync, ready)
         show(R.id.run_progress, running)
@@ -176,26 +176,34 @@ class MainActivity : Activity() {
         if (ready) renderReady()
     }
 
+    private enum class SyncAction(val label: Int) {
+        GrantAccess(R.string.permission), ChooseStorage(R.string.choose_storage), Sync(R.string.sync)
+    }
+
+    private fun syncAction() = when {
+        !Environment.isExternalStorageManager() -> SyncAction.GrantAccess
+        !editing && selectedVolume() == null -> SyncAction.ChooseStorage
+        else -> SyncAction.Sync
+    }
+
     private fun renderReady() {
         settings.setText(if (editing) R.string.done else R.string.settings)
         findViewById<Button>(R.id.show_details)
             .setText(if (detailsOpen) R.string.hide_details else R.string.show_details)
-        val selected = selectedVolume()
         if (!editing) {
+            val selected = selectedVolume()
+            val saved = prefs.getString("volume", null)
             findViewById<TextView>(R.id.laptop_summary).text = laptop.host
             findViewById<TextView>(R.id.destination_summary).text = when {
                 selected != null -> getString(R.string.folder_summary, selected.getDescription(this), folder.text)
-                prefs.contains("volume") -> getString(R.string.missing_volume)
+                saved != null && volumes.none { it.directory.toString() == saved } ->
+                    getString(R.string.missing_volume)
                 else -> getString(R.string.select_volume)
             }
         }
-        val allowed = Environment.isExternalStorageManager()
-        sync.setText(when {
-            !allowed -> R.string.permission
-            !editing && selected == null -> R.string.choose_storage
-            else -> R.string.sync
-        })
-        if (!allowed) {
+        val action = syncAction()
+        sync.setText(action.label)
+        if (action == SyncAction.GrantAccess) {
             status.text = ""
             status.setHint(R.string.permission_reason)
         }
