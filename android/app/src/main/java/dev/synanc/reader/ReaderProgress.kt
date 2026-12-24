@@ -56,7 +56,11 @@ internal class ReaderProgress(
         val item = active ?: return
         if (item.size == 0L) return
         val time = now()
-        if (time - lastUpdate >= 1000) show(item, time, timings.transfer() ?: return)
+        if (time - lastUpdate < 1000) return
+        val transfer = timings.transfer() ?: return
+        // A quick read can straddle a screen refresh or be waiting for its final EOF.
+        if (transfer.elapsedMillis < 1000 || transfer.bytes >= item.size) return
+        show(item, time, transfer)
     }
 
     private fun estimate(item: Progress, transfer: Transfer?): Long? {

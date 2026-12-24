@@ -62,6 +62,24 @@ class ReaderProgressTest {
         assertTrue(updates.last().first.startsWith("Cleaning up 1 of 2\nElapsed"))
     }
 
+    @Test fun quickFilesDoNotFlashASecondPercentageAtTheRefreshBoundary() {
+        progress.begin(Progress(SyncPhase.FILES, 1, 100, "first", 1024, 0))
+        time = 990
+        progress.begin(Progress(SyncPhase.FILES, 2, 100, "second", 1024, 1))
+        timings.switchTo(Step.VERIFY)
+        timings.verifiedBytes = 512
+        time = 1000
+        progress.refresh()
+        timings.verifiedBytes = 1024
+        time = 2100
+        progress.refresh()
+        timings.switchTo(Step.FILES)
+        progress.begin(Progress(SyncPhase.FILES, 3, 100, "third", 1024, 2))
+        assertEquals(listOf("first", "third"), updates.map { it.second })
+        assertTrue(reports.all { it.percent == null })
+        assertEquals(2, reports.last().overallPercent)
+    }
+
     @Test fun aSlowReplacementSeparatesLocalReadsFromDownloadProgress() {
         timings.verifiedBytes = 4000
         timings.downloadedBytes = 2000
