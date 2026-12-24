@@ -50,6 +50,7 @@ class ReaderActivityTest {
     private val context = RuntimeEnvironment.getApplication()
     private val prefs = context.getSharedPreferences("reader", Context.MODE_PRIVATE)
     private val library = "0".repeat(32)
+    private val emptyManifest = """{"version":1,"library":"$library","ignored":[],"files":[]}"""
     private val original = "127.0.0.1:18787"
     private val replacement = "127.0.0.1:18788"
     private lateinit var storage: Path
@@ -126,9 +127,7 @@ class ReaderActivityTest {
             ops.setMode("android:manage_external_storage", context.applicationInfo.uid, context.packageName, mode)
         }
         fileAccess(AppOpsManager.MODE_ERRORED)
-        laptop.response = { url ->
-            ManifestResponse(url, """{"version":1,"library":"$library","ignored":[],"files":[]}""")
-        }
+        laptop.response = { ManifestResponse(it, emptyManifest) }
         Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
             val activity = controller.get()
             val action = activity.findViewById<TextView>(R.id.sync)
@@ -228,7 +227,7 @@ class ReaderActivityTest {
         laptop.response = { url ->
             requested.countDown()
             check(release.await(10, SECONDS))
-            ManifestResponse(url, """{"version":1,"library":"$library","ignored":[],"files":[]}""")
+            ManifestResponse(url, emptyManifest)
         }
         Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
             val activity = controller.get()
@@ -343,9 +342,7 @@ class ReaderActivityTest {
     }
 
     @Test fun lastTimingsSurviveCancelledPairingAndInvalidInputButNotANewPairing() {
-        laptop.response = { url ->
-            ManifestResponse(url, """{"version":1,"library":"$library","ignored":[],"files":[]}""")
-        }
+        laptop.response = { ManifestResponse(it, emptyManifest) }
         Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
             val activity = controller.get()
             val result = activity.complete(R.id.sync)
