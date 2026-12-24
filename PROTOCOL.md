@@ -96,7 +96,8 @@ reports with a run. It grants no access.
 
 Send an empty HTTPS `POST /v1/progress` with the same pin and bearer token as the manifest,
 the returned `Synanc-Sync-Id` and a `Synanc-Progress` header containing at most 256 bytes
-of JSON. For example, a reader checking the third of 100 files could send
+of JSON. Send a single object with a string phase and integer measurements. Omit unavailable
+measurements. Do not send nulls or duplicate fields. A reader checking the third of 100 files could send
 `{"phase":"files","elapsed_ms":8190,"position":3,"total":100,"remaining_minutes":7,"percent":35}`.
 
 - `elapsed_ms` counts milliseconds since the user started this sync.

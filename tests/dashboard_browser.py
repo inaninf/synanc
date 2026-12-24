@@ -112,9 +112,9 @@ def check_progress(browser, state):
         response.read()
         assert response.status == 200 and sync_id
 
-        def send(report, status, *, overall=None, authenticated=True):
+        def send(report, status, *, overall=None, authenticated=True, run_id=sync_id):
             fields = dict(headers) if authenticated else {}
-            fields["Synanc-Sync-Id"] = sync_id
+            fields["Synanc-Sync-Id"] = run_id
             fields["Synanc-Progress"] = json.dumps(report)
             if overall is not None:
                 fields["Synanc-Overall-Percent"] = str(overall)
@@ -125,10 +125,13 @@ def check_progress(browser, state):
 
         running = dict(phase="files", position=341, total=5000, percent=40, elapsed_ms=71000, remaining_minutes=14)
         send(running, 401, authenticated=False)
+        send(running, 400, run_id="0123456789abcdeF")
         send(dict(running, path="private title"), 400)
         for invalid in (100, -1, "x", "+5"):
             send(running, 400, overall=invalid)
         send(dict(phase="complete", elapsed_ms=71000), 400, overall=99)
+        # A malformed final report must leave the active run open to the next update.
+        send(dict(phase="complete", elapsed_ms=71000, total=0), 400)
         send(running, 204)
         browser.wait("!el('reader-sync').hidden && el('reader-task').textContent === 'Syncing files'")
         assert browser.js("return el('reader-meter').hidden && el('reader-time').textContent.includes('14 min')")

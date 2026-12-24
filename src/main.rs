@@ -461,7 +461,9 @@ impl Service {
         let id = headers
             .get("synanc-sync-id")
             .and_then(|id| id.to_str().ok())
-            .filter(|id| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+            .filter(|id| {
+                id.len() == 16 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            })
             .and_then(|id| u64::from_str_radix(id, 16).ok());
         let report = headers
             .get("synanc-progress")

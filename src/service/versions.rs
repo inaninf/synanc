@@ -61,12 +61,16 @@ impl Report {
         if bytes.len() > 256 {
             return None;
         }
+        // Serde also accepts positional arrays for structs and objects for enum variants.
+        // Require the wire shape, then decode the original bytes to catch duplicate keys.
+        let fields: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_slice(bytes).ok()?;
+        if !fields.get("phase")?.is_string() || fields.values().any(serde_json::Value::is_null) {
+            return None;
+        }
         let report: Self = serde_json::from_slice(bytes).ok()?;
         let valid = if report.finished() {
-            report.position == 0
-                && report.total == 0
-                && report.percent.is_none()
-                && report.remaining_minutes.is_none()
+            fields.len() == 2
         } else {
             (1..=report.total).contains(&report.position)
                 && report.percent.is_none_or(|percent| percent <= 100)
@@ -279,8 +283,24 @@ mod tests {
     }
 
     #[test]
+    fn accept_zero_elapsed_time_and_zero_percent() {
+        for valid in [
+            r#"{"elapsed_ms":0,"phase":"complete"}"#,
+            r#"{"phase":"files","elapsed_ms":900,"position":1,"total":2,"percent":0}"#,
+        ] {
+            assert!(Report::parse(valid.as_bytes()).is_some(), "{valid}");
+        }
+    }
+
+    #[test]
     fn reject_malformed_progress_and_extra_reader_data() {
         for invalid in [
+            r#"["complete",900,0,0,null,null]"#,
+            r#"{"phase":{"complete":null},"elapsed_ms":900}"#,
+            r#"{"phase":"complete","elapsed_ms":900,"position":0}"#,
+            r#"{"phase":"failed","elapsed_ms":900,"total":0}"#,
+            r#"{"phase":"stopped","elapsed_ms":900,"percent":null}"#,
+            r#"{"phase":"files","elapsed_ms":900,"position":1,"total":2,"remaining_minutes":null}"#,
             r#"{"phase":"unknown","elapsed_ms":100}"#,
             r#"{"phase":"files","elapsed_ms":100,"position":3,"total":2}"#,
             r#"{"phase":"paths","elapsed_ms":100,"position":0,"total":2}"#,
