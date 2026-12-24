@@ -158,8 +158,9 @@
     </dialog>
     <dialog id="pairing" aria-labelledby="pair-title">
         <h2 id="pair-title">Pair a reader</h2>
-        <p>On the same Wi-Fi, open synanc and tap <b>Browse</b>. Select this laptop, enter these digits
-            and tap <b>Pair laptop</b>.</p>
+        <p>On the reader, join the same Wi-Fi and open synanc. If a laptop is already paired,
+            tap <b>Settings</b> and then <b>Pair again</b>.</p>
+        <p>Tap <b>Browse</b>, select this laptop, enter these digits and tap <b>Pair laptop</b>.</p>
         <div id="digits"></div>
         <p class="timer">Expires in <b id="time"></b> &middot; Three attempts</p>
         <p>Keep this tab open while pairing. If it loses contact for five seconds, the code closes.</p>
@@ -181,7 +182,7 @@
         <p><b>Rescan</b> checks the laptop folder against the server's digest cache.
             It leaves the cache and the reader untouched. A move appears as a missing path and an added path.</p>
         <p><b>Pair reader</b> opens a temporary port for two minutes. If the reader has a saved laptop,
-            tap <b>Pair again</b> first. Each reader needs its own session.</p>
+            tap <b>Pair again</b> in the reader's <b>Settings</b>. Each reader needs its own session.</p>
         <p><b>Sync</b> on the reader requests a fresh list. The reader reuses matching books and
             removes managed copies missing from the laptop. Ignored files stay on the reader.</p>
         <p>Closing this page leaves the reader service running. Open synanc again for a new dashboard link.</p>
