@@ -302,7 +302,8 @@ It keeps that list until a sync succeeds and journals the individual operation i
 If a file appears at a planned location, sync stops even if the contents match. Set the
 file aside on the reader and retry. This protects the other planned locations too, even if
 an unrelated download fails first.
-It also reserves names vacated by a move or removal until the sync succeeds.
+It also reserves names vacated by a move or removal until the sync succeeds. This includes
+managed copies it discovers are missing, for example after you move a conflicting folder aside.
 
 During a rename or removal, the reader moves the book into staging before forgetting its old
 path. After an interruption it rechecks an unstaged source and gives up the old name if the

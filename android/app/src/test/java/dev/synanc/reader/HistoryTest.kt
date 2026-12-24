@@ -88,7 +88,7 @@ private fun put(root: Path, name: String, contents: String?) {
     }
 }
 
-// Count by content. Any of the intact retiring copies can supply any one empty new path.
+// A retiring copy can fill any vacant path, including one discovered during a repair.
 private fun requiredTransfers(
     reader: Map<String, String>,
     managed: Map<String, String>,
@@ -101,7 +101,7 @@ private fun requiredTransfers(
     val downloads = mutableListOf<String>()
     for ((path, contents) in wanted) {
         if (reader[path] == contents) continue
-        if (path !in reader && path !in managed && available.remove(contents)) continue
+        if (path !in reader && available.remove(contents)) continue
         downloads.add(contents)
     }
     return downloads.sorted()

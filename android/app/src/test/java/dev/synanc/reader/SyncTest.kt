@@ -304,6 +304,19 @@ class SyncTest {
         assertEquals(renamed.associate { it.path to it.sha256 }, records.entries())
     }
 
+    @Test fun cleanupLeavesAReaderFileThatArrivedAtAMissingMoveSource() {
+        val old = book("old", "story".toByteArray())
+        records.record(old)
+        val renamed = Manifest("lib", listOf(old.copy(path = "new")), emptySet())
+        val counts = destination.synchronize(renamed, false, {
+            root.resolve("old").toFile().writeText("reader note")
+            "story".byteInputStream()
+        }, {}, {})
+        assertEquals(Counts(downloaded = 1), counts)
+        assertEquals(mapOf("old" to "reader note", "new" to "story"), readerFiles(root))
+        assertEquals(setOf("new"), records.entries().keys)
+    }
+
     @Test fun moveTriesOtherCopiesWhenTheFirstCandidatesAreStale() {
         val moved = book("Shelf/new.epub", "copy".toByteArray())
         for (path in listOf("a.epub", "b.epub", "c.epub")) records.record(moved.copy(path = path))

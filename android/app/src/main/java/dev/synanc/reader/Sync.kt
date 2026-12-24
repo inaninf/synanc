@@ -274,10 +274,19 @@ private class InstallPlan(private val destination: Destination, private val path
 
     fun reserveVacatedName(path: String) = reserve(path)
 
+    // A missing book has no staged copy or journal to protect this transition.
+    fun releaseMissing(path: String) = records.transaction {
+        reserve(path)
+        records.forget(path)
+    }
+
     fun authorize(path: String, indexedDigest: String?, target: Path, attrs: BasicFileAttributes?): InstallMode {
+        if (attrs == null) {
+            if (indexedDigest == null) reserve(path) else releaseMissing(path)
+            return InstallMode.CREATE
+        }
         // A previous attempt may have installed this book before it stopped.
         if (indexedDigest != null) return InstallMode.MANAGED
-        if (attrs == null) reserve(path)
         if (paths.key(path) !in creations) return InstallMode.ADOPT_OR_REPLACE
         requireVacant(target, attrs)
         return InstallMode.CREATE
@@ -353,9 +362,11 @@ private fun Destination.recoverRemoval(
     val staged = attributes(retired) != null
     val digest = if (staged) null else records.entries()[name]
     if (!digest.isNullOrEmpty()) {
-        val path = plan.recoveryPath(name) ?: return records.forget(name)
-        val attrs = attributes(path)
-        if (attrs?.isRegularFile == true && verified(path, Book(name, attrs.size(), digest))) return
+        val path = plan.recoveryPath(name)
+        if (path != null) {
+            val attrs = attributes(path)
+            if (attrs?.isRegularFile == true && verified(path, Book(name, attrs.size(), digest))) return
+        }
     }
     plan.protectVacatedName(name)
     if (staged) finishRemoval(name) else records.forget(name)
@@ -496,12 +507,19 @@ private fun Destination.reconcileSpellings(
     }
 }
 
-private fun Destination.deleteRetiredCopy(path: String, newSpelling: String?, plan: InstallPlan): Boolean {
+private fun Destination.retireCopy(path: String, newSpelling: String?, plan: InstallPlan): Boolean {
     val target = resolveBook(path)
-    val attrs = attributes(target) ?: return false
+    val attrs = attributes(target)
+    if (attrs == null) {
+        plan.releaseMissing(path)
+        return false
+    }
     require(attrs.isRegularFile) { "Managed path is no longer a file: $target" }
     // A case-only rename may still refer to the same file on this volume.
-    if (newSpelling != null && Files.isSameFile(target, resolveBook(newSpelling))) return false
+    if (newSpelling != null && Files.isSameFile(target, resolveBook(newSpelling))) {
+        records.forget(path)
+        return false
+    }
 
     check(attributes(retired) == null) { "Unexpected file in staging: $retired" }
     records.pending = PendingRemoval(path)
@@ -554,18 +572,26 @@ internal fun Destination.synchronize(
         if (name in paths.files) continue
         checkRunning()
         if (layoutChanged(path, name, paths)) {
-            records.forget(path)
+            plan.releaseMissing(path)
             entries.remove()
         } else if (name !in paths.ignored && digest.isNotEmpty()) {
             moveSources.getOrPut(digest) { ArrayDeque() }.add(path)
         }
     }
+    val missingSources = HashSet<String>()
     fun takeMoveSource(book: Book): String? {
         val candidates = moveSources[book.sha256] ?: return null
         while (candidates.isNotEmpty()) {
             checkRunning()
             val from = candidates.removeFirst()
-            if (verified(resolveBook(from), book)) return from
+            val source = resolveBook(from)
+            val attrs = attributes(source)
+            if (attrs == null) {
+                plan.releaseMissing(from)
+                missingSources.add(from)
+                continue
+            }
+            if (verified(source, book, attrs)) return from
             records.invalidate(from)
         }
         return null
@@ -609,7 +635,7 @@ internal fun Destination.synchronize(
         }
         // A failed recheck must survive a download error even if the laptop
         // later reverts to the edition still in the index.
-        val invalidateBeforeDownload = mode == InstallMode.MANAGED && (verifyAll || attrs == null)
+        val invalidateBeforeDownload = mode == InstallMode.MANAGED && verifyAll
         if (invalidateBeforeDownload) {
             records.invalidate(book.path)
         } else if (mode == InstallMode.CREATE) {
@@ -666,10 +692,11 @@ internal fun Destination.synchronize(
         checkRunning()
         begin(SyncPhase.CLEANUP, index + 1, unmatched.size, path)
         val name = key(path)
-        if (name !in paths.ignored && deleteRetiredCopy(path, newSpelling = paths.files[name], plan = plan)) {
-            counts.removed++
-        } else {
+        if (path in missingSources) continue
+        if (name in paths.ignored) {
             records.forget(path)
+        } else if (retireCopy(path, newSpelling = paths.files[name], plan = plan)) {
+            counts.removed++
         }
     }
     plan.finish()

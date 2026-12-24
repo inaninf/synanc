@@ -202,6 +202,31 @@ class IndexTest {
         }
     }
 
+    @Test fun retryCannotClaimAReaderFileAfterDiscoveringAMissingCopy() {
+        val original = mapOf("book" to "good")
+        val repair = book("book", "good".toByteArray())
+        val rename = repair.copy(path = "moved")
+        for (change in listOf(repair, rename)) {
+            val folder = "Missing-${change.path}"
+            val path = volume.resolve(folder).resolve("book")
+            sync(folder, original)
+            Files.delete(path)
+            Index(RuntimeEnvironment.getApplication()).use { index ->
+                val destination = index.bind(volume, folder, "original")
+                assertThrows(IOException::class.java) {
+                    destination.synchronize(Manifest("original", listOf(change), emptySet()), true,
+                        { throw IOException("offline") }, {}, {})
+                }
+            }
+            path.toFile().writeText("reader note")
+            val retry = runCatching { sync(folder, original) }
+            assertEquals("reader note", path.toFile().readText())
+            assertTrue(retry.exceptionOrNull() is IllegalStateException)
+            Files.move(path, path.resolveSibling("aside"))
+            assertEquals(Counts(downloaded = 1), sync(folder, original))
+        }
+    }
+
     @Test fun aSecondBindingCannotOverwriteOrDeleteBooksInAnExistingTree() {
         val books = mapOf("a" to "Y", "Shelf/a" to "X")
         for ((first, other) in listOf("Books" to "Books/Shelf", "More/Shelf" to "More")) {
@@ -262,6 +287,61 @@ class IndexTest {
             assertEquals(Counts(), sync(folder, latest))
             assertEquals(latest + saved, readerFiles(root))
         }
+    }
+
+    @Test fun revertingAnInterruptedLayoutChangeCannotReplaceANewReaderFile() {
+        for ((old, next) in listOf("Shelf" to "Shelf/book", "Shelf/book" to "Shelf")) {
+            for (pending in listOf(true, false)) {
+                val folder = "Layout-${old.length}-$pending"
+                val original = mapOf(old to "story")
+                sync(folder, original)
+                if (pending) {
+                    assertThrows(IOException::class.java) {
+                        sync(folder, emptyMap(), wrap = ::stopAfterIntent)
+                    }
+                }
+                val root = volume.resolve(folder)
+                Files.move(root.resolve("Shelf"), root.resolve("aside"))
+                // Stop after retiring the old layout but before creating the new one.
+                val changed = mapOf("unrelated" to "other", next to "new")
+                val ignored = if (old == "Shelf/book") setOf(old) else emptySet()
+                val failure = assertThrows(IOException::class.java) {
+                    sync(folder, changed, ignored = ignored, wrap = ::stopAfterIntent)
+                }
+                assertEquals("after intent", failure.message)
+                val note = root.resolve(old)
+                Files.createDirectories(note.parent)
+                note.toFile().writeText("reader note")
+                repeat(2) {
+                    assertThrows(IllegalStateException::class.java) { sync(folder, original) }
+                    assertEquals("reader note", note.toFile().readText())
+                }
+                Files.move(note, root.resolve("saved"))
+                assertEquals(Counts(downloaded = 1), sync(folder, original))
+                assertEquals(Counts(), sync(folder, original))
+                assertEquals("reader note", root.resolve("saved").toFile().readText())
+            }
+        }
+    }
+
+    @Test fun aMissingRetiredBookStaysReservedIfFinalCleanupFails() {
+        val original = mapOf("old" to "story")
+        sync("Books", original)
+        val old = volume.resolve("Books/old")
+        Files.delete(old)
+        val failure = assertThrows(IOException::class.java) {
+            sync("Books", mapOf("new" to "other")) { records ->
+                object : Records by records {
+                    override fun clearCreations() = throw IOException("before completing sync")
+                }
+            }
+        }
+        assertEquals("before completing sync", failure.message)
+        old.toFile().writeText("reader note")
+        assertThrows(IllegalStateException::class.java) { sync("Books", original) }
+        assertEquals("reader note", old.toFile().readText())
+        Files.delete(old)
+        assertEquals(Counts(downloaded = 1, removed = 1), sync("Books", original))
     }
 
     @Test fun publishedAdditionCannotBypassARealDirectoryConflict() {
