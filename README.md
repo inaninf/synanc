@@ -404,6 +404,10 @@ temporary test server and pairing listener on that interface during the run.
 just test-device --wireless 192.168.1.20:37123 --removable
 ```
 
+If Android reports that the probe process crashed immediately after installation, retry with
+`--wait-after-install`. This adds a 12-second pause before pairing. It helped on a Boox Go 7.
+The test still fails on any crash and never retries a sync automatically.
+
 This exercises the Android sync engine, CPace pairing, HTTPS and SQLite. The regular app's
 permission prompt, shared book folder, discovery and cancellation on leaving the screen
 need a separate check. Run `python3 -B tests/test_device_sync.py` to check device selection

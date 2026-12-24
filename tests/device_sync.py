@@ -24,17 +24,21 @@ PACKAGE = "dev.synanc.reader.probe"
 NOTES = "Fiction/Shelf 0/Book 0.sdr/notes.txt"
 SINGLE = "New Arrivals/One.epub"
 MIB = 1024 * 1024
+INSTALL_WAIT_SECONDS = 12
 
 
 class Device(AndroidDevice):
     @contextmanager
-    def installed(self):
+    def installed(self, *, wait_after_install=False):
         user = self.current_user()
         if self.adb("shell", "pm", "path", "--user", user, PACKAGE, missing_ok=True):
             raise RuntimeError(f"{PACKAGE} already exists. Refusing to replace it.")
         # -R rejects a replacement even if a second invocation raced the preflight.
         self.install(APK, user, replace=False)
         try:
+            if wait_after_install:
+                print(f"Waiting {INSTALL_WAIT_SECONDS} seconds after installing the probe ...", flush=True)
+                time.sleep(INSTALL_WAIT_SECONDS)
             yield user
         finally:
             self.uninstall(PACKAGE, user)
@@ -54,8 +58,10 @@ class Device(AndroidDevice):
             args.extend(["-e", key, str(value)])
         output = self.adb(*args, f"{PACKAGE}/dev.synanc.reader.SyncProbe", timeout=1800)
         report = dict(re.findall(r"^INSTRUMENTATION_RESULT: (\w+)=(.+)$", output, re.M))
+        if report.get("shortMsg") in ("Process crashed.", "Process crashed"):
+            raise RuntimeError(f"{phase} failed. Android reported that the probe process crashed.")
         if "INSTRUMENTATION_CODE: -1" not in output.splitlines() or "tree" not in report:
-            error = report.get("failure", "No probe result returned. Check that the device is still connected.")
+            error = report.get("failure", "Android returned no probe result.")
             raise RuntimeError(f"{phase} failed. {error}")
         tree = report.pop("tree")
         return tree, {key: int(value) for key, value in report.items()}
@@ -176,7 +182,7 @@ def run(args):
         library = root / "source"
         for i in range(args.books):
             write(library, book(i), f"book {i}".encode().ljust(1024, b"."))
-        user = stack.enter_context(device.installed())
+        user = stack.enter_context(device.installed(wait_after_install=args.wait_after_install))
         state = ["--state-dir", root / "state", "--listen"]
         log = root / "server.log"
         server = stack.enter_context(running([SERVER, library, *state, f"{host}:0"], log))
@@ -205,6 +211,10 @@ def arguments(argv=None):
     target.add_argument("--wireless", metavar="IP:PORT", help="already connected wireless ADB serial")
     parser.add_argument("--wifi-host", type=IPv4Address, help="bind to this LAN address instead of using ADB reverse")
     parser.add_argument("--removable", action="store_true", help="require mounted removable storage")
+    parser.add_argument(
+        "--wait-after-install", action="store_true",
+        help=f"pause {INSTALL_WAIT_SECONDS} seconds between installing the probe and starting the test",
+    )
     parser.add_argument("--books", type=int, default=24, help="number of seed books (default 24, maximum 5000)")
     parser.add_argument("--batch", type=int, default=16, help="mixed update size (default 16, maximum 1000)")
     args = parser.parse_args(argv)
