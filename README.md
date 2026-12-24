@@ -302,16 +302,17 @@ It keeps that list until a sync succeeds and journals the individual operation i
 If a file appears at a planned location, sync stops even if the contents match. Set the
 file aside on the reader and retry. This protects the other planned locations too, even if
 an unrelated download fails first.
+It also reserves names vacated by a move or removal until the sync succeeds.
 
 During a rename or removal, the reader moves the book into staging before forgetting its old
 path. After an interruption it rechecks an unstaged source and gives up the old name if the
 book is missing or different. Once staged, the book can finish moving without touching a new
-file at the old name. If the laptop restores the old path during recovery and a reader file
-has taken its place, sync stops until you move that file aside.
+file at the old name. If the laptop restores the old path before the sync completes and a reader
+file has taken its place, sync stops until you move that file aside.
 
-If the laptop now ignores the destination of an interrupted move or needs a directory
-there, the reader keeps the staged copy available for the new layout. It can still move
-the book locally even if the laptop changed its name again.
+If the laptop now drops or ignores the destination of an interrupted move, or needs a directory
+there, the reader keeps the staged copy available for the new layout. It can still move the book
+locally even if the laptop changed its name again.
 
 Keep the hidden `.synanc-*` staging folder in place. If it disappears, the reader rebuilds
 its index by checking matching files and leaves unrecognized copies alone. An upgrade from

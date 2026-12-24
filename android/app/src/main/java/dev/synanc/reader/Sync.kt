@@ -272,6 +272,8 @@ private class InstallPlan(private val destination: Destination, private val path
         if (creations.add(paths.key(path))) records.planCreations(listOf(path))
     }
 
+    fun reserveVacatedName(path: String) = reserve(path)
+
     fun authorize(path: String, indexedDigest: String?, target: Path, attrs: BasicFileAttributes?): InstallMode {
         // A previous attempt may have installed this book before it stopped.
         if (indexedDigest != null) return InstallMode.MANAGED
@@ -281,8 +283,8 @@ private class InstallPlan(private val destination: Destination, private val path
         return InstallMode.CREATE
     }
 
-    // Before clearing the journal, protect the vacant name if the laptop
-    // restored it and relinquish any other claims left by an older index.
+    // Keep a relinquished name protected through failed batches, even when
+    // this manifest does not list it. A later manifest may restore the name.
     fun protectVacatedName(path: String) {
         val key = paths.key(path)
         fun couldBeSameName(name: String): Boolean {
@@ -296,6 +298,7 @@ private class InstallPlan(private val destination: Destination, private val path
             requireVacant(destination.resolveBook(requested))
             reserve(requested)
         }
+        reserve(path)
         for (alias in records.entries().keys) {
             if (alias != path && paths.key(alias) == key && couldBeSameName(alias)) records.forget(alias)
         }
@@ -303,7 +306,7 @@ private class InstallPlan(private val destination: Destination, private val path
 
     fun mustRedirect(path: String): Boolean {
         val name = paths.key(path)
-        return destination.layoutChanged(path, name, paths) || name in paths.ignored
+        return destination.layoutChanged(path, name, paths) || name in paths.ignored || name !in paths.files
     }
 
     // Check the new layout before trying to traverse an obsolete ancestor.
@@ -493,7 +496,7 @@ private fun Destination.reconcileSpellings(
     }
 }
 
-private fun Destination.deleteRetiredCopy(path: String, newSpelling: String?): Boolean {
+private fun Destination.deleteRetiredCopy(path: String, newSpelling: String?, plan: InstallPlan): Boolean {
     val target = resolveBook(path)
     val attrs = attributes(target) ?: return false
     require(attrs.isRegularFile) { "Managed path is no longer a file: $target" }
@@ -503,6 +506,7 @@ private fun Destination.deleteRetiredCopy(path: String, newSpelling: String?): B
     check(attributes(retired) == null) { "Unexpected file in staging: $retired" }
     records.pending = PendingRemoval(path)
     Files.move(target, retired, ATOMIC_MOVE)
+    plan.reserveVacatedName(path)
     finishRemoval(path)
     records.pending = null
     return true
@@ -652,6 +656,7 @@ internal fun Destination.synchronize(
         checkRunning()
         records.invalidate(move.from)
         Files.move(source, moving, ATOMIC_MOVE)
+        plan.reserveVacatedName(move.from)
         publishMove(move, target)
         records.pending = null
         unmatched.remove(move.from)
@@ -661,7 +666,7 @@ internal fun Destination.synchronize(
         checkRunning()
         begin(SyncPhase.CLEANUP, index + 1, unmatched.size, path)
         val name = key(path)
-        if (name !in paths.ignored && deleteRetiredCopy(path, newSpelling = paths.files[name])) {
+        if (name !in paths.ignored && deleteRetiredCopy(path, newSpelling = paths.files[name], plan = plan)) {
             counts.removed++
         } else {
             records.forget(path)

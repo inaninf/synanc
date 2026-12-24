@@ -319,6 +319,92 @@ class IndexTest {
         }
     }
 
+    @Test fun failedRecoveryKeepsTheVacatedNameProtectedUntilSyncCompletes() {
+        val original = mapOf("old" to "story")
+        for ((folder, next) in listOf("Move" to mapOf("new" to "story"), "Remove" to emptyMap())) {
+            sync(folder, original)
+            assertThrows(IOException::class.java) { sync(folder, next, wrap = ::stopAfterIntent) }
+            val root = volume.resolve(folder)
+            Files.move(root.resolve("old"), root.resolve("aside"))
+            root.resolve("old").toFile().writeText("reader note")
+
+            Index(RuntimeEnvironment.getApplication()).use { index ->
+                val destination = index.bind(volume, folder, "original")
+                val added = book("other", "new".toByteArray())
+                assertThrows(IOException::class.java) {
+                    destination.synchronize(Manifest("original", listOf(added), emptySet()), false,
+                        { throw IOException("offline") }, {}, {})
+                }
+                assertNull(destination.records.pending)
+            }
+
+            repeat(2) {
+                assertThrows(IllegalStateException::class.java) { sync(folder, original) }
+                assertEquals("reader note", root.resolve("old").toFile().readText())
+            }
+            Files.move(root.resolve("old"), root.resolve("notes"))
+            assertEquals(Counts(downloaded = 1), sync(folder, original))
+            assertEquals(original + ("aside" to "story") + ("notes" to "reader note"), readerFiles(root))
+        }
+    }
+
+    @Test fun aCompletedMoveKeepsItsOldNameProtectedUntilTheBatchCompletes() {
+        sync("Books", mapOf("old" to "story", "gone" to "older"))
+        assertThrows(IOException::class.java) {
+            sync("Books", mapOf("new" to "story")) { index ->
+                object : Records by index {
+                    override var pending: PendingChange?
+                        get() = index.pending
+                        set(value) {
+                            if (value is PendingRemoval) throw IOException("before cleanup")
+                            index.pending = value
+                        }
+                }
+            }
+        }
+        val root = volume.resolve("Books")
+        assertEquals("story", root.resolve("new").toFile().readText())
+        root.resolve("old").toFile().writeText("reader note")
+        assertThrows(IllegalStateException::class.java) { sync("Books", mapOf("old" to "story")) }
+        assertEquals("reader note", root.resolve("old").toFile().readText())
+    }
+
+    @Test fun aCompletedRemovalKeepsItsOldNameProtectedUntilTheBatchCompletes() {
+        sync("Books", mapOf("first" to "one", "second" to "two"))
+        var removals = 0
+        assertThrows(IOException::class.java) {
+            sync("Books", emptyMap()) { index ->
+                object : Records by index {
+                    override var pending: PendingChange?
+                        get() = index.pending
+                        set(value) {
+                            if (value is PendingRemoval && ++removals == 2) {
+                                throw IOException("before second cleanup")
+                            }
+                            index.pending = value
+                        }
+                }
+            }
+        }
+        val root = volume.resolve("Books")
+        val removed = listOf("first", "second").single { !Files.exists(root.resolve(it)) }
+        root.resolve(removed).toFile().writeText("reader note")
+        val original = if (removed == "first") "one" else "two"
+        assertThrows(IllegalStateException::class.java) { sync("Books", mapOf(removed to original)) }
+        assertEquals("reader note", root.resolve(removed).toFile().readText())
+    }
+
+    @Test fun aDroppedMoveTargetDoesNotBlockTheCurrentLibrary() {
+        interruptStagedMove("Books", "new")
+        val root = volume.resolve("Books")
+        root.resolve("new").toFile().writeText("reader note")
+        val latest = mapOf("shelf/story" to "story")
+
+        assertEquals(Counts(moved = 1), sync("Books", latest))
+        assertEquals(Counts(), sync("Books", latest))
+        assertEquals(latest + ("new" to "reader note"), readerFiles(root))
+    }
+
     @Test fun interruptedRecoveryCannotClaimEitherReplacementBeforeStaging() {
         sync("Books", mapOf("old" to "story"))
         assertThrows(IOException::class.java) {
@@ -486,13 +572,12 @@ class IndexTest {
         assertFalse(Files.exists(target))
         old.toFile().writeText("story")
         target.toFile().writeText("reader note")
-        assertThrows(IllegalStateException::class.java) { sync("Books", emptyMap()) }
+        assertThrows(IllegalStateException::class.java) { sync("Books", mapOf("new" to "story")) }
         assertEquals("story", old.toFile().readText())
         assertEquals("reader note", target.toFile().readText())
-        Files.move(target, root.resolve("saved"))
         assertEquals(Counts(moved = 1), sync("Books", mapOf("shelf/story" to "story")))
         assertEquals(Counts(), sync("Books", mapOf("shelf/story" to "story")))
-        assertEquals(mapOf("old" to "story", "saved" to "reader note", "shelf/story" to "story"),
+        assertEquals(mapOf("old" to "story", "new" to "reader note", "shelf/story" to "story"),
             readerFiles(root))
     }
 
