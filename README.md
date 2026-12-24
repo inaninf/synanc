@@ -340,8 +340,8 @@ stopped early. Manifest time includes the laptop scan, transfer and parsing. Loc
 checks count bytes read to verify books. Downloads count received book bytes and include
 hashing and writing to staging. Planning and files covers path checks, moves and removals.
 Index and setup includes opening the folder and SQLite operations. The times do not overlap.
-The breakdown disappears on the next sync or when the screen is recreated. It contains
-no filenames and is neither saved nor sent to the laptop.
+The breakdown disappears when you start another sync, pair again or recreate the screen.
+It contains no filenames and is neither saved nor sent to the laptop.
 
 For a rename or move to a new path, synanc checks the old managed copy against the laptop's
 digest. If it matches, synanc moves the file locally after the downloads finish. Missing or

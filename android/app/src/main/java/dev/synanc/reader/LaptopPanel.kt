@@ -138,7 +138,7 @@ internal class LaptopPanel(
                     code.selectAll()
                 } else {
                     prefs.edit().putString("address", laptop.address).putString("pairing", laptop.credential)
-                        .putString("lastServerVersion", attempt.serverVersion).apply()
+                        .putString("lastServerVersion", attempt.serverVersion).remove("lastResult").apply()
                     show(Mode.Paired)
                     val allowed = Environment.isExternalStorageManager()
                     status.setText(if (allowed) R.string.paired else R.string.paired_permission)

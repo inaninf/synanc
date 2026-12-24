@@ -291,6 +291,42 @@ class ReaderActivityTest {
         }
     }
 
+    @Test fun lastTimingsSurviveCancelledPairingAndInvalidInputButNotANewPairing() {
+        laptop.response = { url ->
+            ManifestResponse(url, """{"version":1,"library":"$library","ignored":[],"files":[]}""")
+        }
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
+            val activity = controller.get()
+            val result = activity.complete(R.id.sync)
+            assertTrue(result, result.startsWith("Downloaded 0,"))
+            activity.tap(R.id.show_details)
+            val timings = activity.findViewById<TextView>(R.id.timings)
+            val originalTimings = timings.text.toString()
+            assertTrue(timings.isShown)
+            activity.tap(R.id.settings)
+            activity.tap(R.id.change_method)
+            assertFalse(timings.isShown)
+            activity.tap(R.id.cancel_pairing)
+            activity.tap(R.id.show_details)
+            assertEquals(result, activity.findViewById<TextView>(R.id.status).text)
+            assertTrue(timings.isShown)
+            assertEquals(originalTimings, timings.text.toString())
+            activity.findViewById<EditText>(R.id.folder).setText("../invalid")
+            activity.tap(R.id.sync)
+            assertTrue(timings.isShown)
+            assertEquals(originalTimings, timings.text.toString())
+
+            activity.tap(R.id.change_method)
+            activity.tap(R.id.change_method)
+            activity.findViewById<EditText>(R.id.address).setText(replacement)
+            activity.findViewById<EditText>(R.id.pairing).setText("b".repeat(64))
+            assertTrue(activity.complete(R.id.pair).startsWith("Paired."))
+            activity.tap(R.id.show_details)
+            assertFalse(timings.isShown)
+            assertFalse(prefs.contains("lastResult"))
+        }
+    }
+
     @Test fun onlyCompatibleManifestsCanReplaceAnExistingPairing() {
         Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
             val activity = controller.get()

@@ -72,12 +72,12 @@ class MainActivity : Activity() {
         status = findViewById(R.id.status)
         timingsText = findViewById(R.id.timings)
         laptop = LaptopPanel(this, prefs, worker, ::wifi) {
-            timingsText.text = ""
+            if (laptop.paired) restoreLastResult()
             showSettings(laptop.paired)
         }
         folder.setText(prefs.getString("folder", "Books"))
         if (laptop.paired) {
-            status.text = prefs.getString("lastResult", "")
+            restoreLastResult()
             editing = savedInstanceState?.getBoolean("editing") == true
             savedInstanceState?.getString("address")?.let { findViewById<EditText>(R.id.address).setText(it) }
         }
@@ -113,6 +113,12 @@ class MainActivity : Activity() {
             scroll.scrollBy(0, it)
         }
         return handled || super.dispatchKeyEvent(event)
+    }
+
+    private fun restoreLastResult() {
+        val result = prefs.getString("lastResult", null)
+        status.text = result
+        if (result == null) timingsText.text = ""
     }
 
     private fun showVersions() {
@@ -274,6 +280,7 @@ class MainActivity : Activity() {
         activeSync = remote
         editing = false
         detailsOpen = false
+        timingsText.text = ""
         cancel.isEnabled = true
         cancel.setText(R.string.cancel)
         findViewById<ProgressBar>(R.id.meter).progress = 0
@@ -320,8 +327,6 @@ class MainActivity : Activity() {
     }
 
     private fun startSync() {
-        timingsText.text = ""
-        timingsText.visibility = View.GONE
         try {
             val selected = selectedVolume()?.directory ?: error("Select a mounted storage volume")
             val folderName = folder.text.toString()
