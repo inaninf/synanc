@@ -215,7 +215,7 @@ class MainActivity : Activity() {
                     prefs.edit().putString("address", host)
                         .putString("lastServerVersion", manifest.serverVersion).apply()
                     val storage = selected.toPath().toRealPath()
-                    val progress = ReaderProgress(this, timings, start) { message, path ->
+                    val progress = ReaderProgress(this, timings, start, report = remote::report) { message, path ->
                         runOnUiThread { showProgress(remote, message, path) }
                     }
                     val counts = Index(applicationContext).use { index ->
@@ -225,10 +225,13 @@ class MainActivity : Activity() {
                             progress.refresh()
                         }, progress::begin)
                     }
-                    val seconds = (SystemClock.elapsedRealtime() - start) / 1000.0
+                    val elapsed = SystemClock.elapsedRealtime() - start
+                    remote.report(SyncReport("complete", elapsed))
                     getString(R.string.result, counts.downloaded, counts.adopted, counts.moved,
-                        counts.removed, seconds)
+                        counts.removed, elapsed / 1000.0)
                 } catch (e: Exception) {
+                    val phase = if (remote.cancelled) "stopped" else "failed"
+                    remote.report(SyncReport(phase, SystemClock.elapsedRealtime() - start))
                     if (remote.cancelled) getString(R.string.stopped) else e.message ?: e.javaClass.simpleName
                 }
                 prefs.edit().putString("lastResult", result).apply()

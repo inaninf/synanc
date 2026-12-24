@@ -39,6 +39,13 @@ While the service is starting or stopped, the dashboard offers both **Start serv
 **Stop service** so you can interrupt a long startup scan.
 Closing the dashboard leaves the service alone.
 
+While the reader syncs, the dashboard shows the current step, file count, elapsed time and
+the reader's estimate for that step. Updates arrive every few seconds. If they stop for
+30 seconds, the dashboard shows when it last heard from the reader and hides the estimate.
+Open the reader app to check the result. Older versions can still sync without reporting
+progress. The installed service keeps just the latest report in its private status file,
+without book names or paths.
+
 Opening the dashboard or clicking **Rescan** compares the folder with a snapshot of the
 server's digest cache. Each check reads the contents of new files and files whose metadata
 changed. A move can appear as a missing path and an addition. A server restart or a reader

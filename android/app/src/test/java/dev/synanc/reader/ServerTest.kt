@@ -1,5 +1,7 @@
 package dev.synanc.reader
 
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
 import org.junit.Assert.*
 import org.junit.Assume.assumeNotNull
 import org.junit.Rule
@@ -127,6 +129,49 @@ class ServerTest {
         val configured = System.getenv("SYNANC_TEST_SERVER")
         assumeNotNull(configured)
         return requireNotNull(configured)
+    }
+
+    @Test(timeout = 30_000) fun progressReachesTheManagedServerOverPinnedHttps() {
+        val exe = serverExecutable()
+        val library = temp.newFolder("source").toPath()
+        val state = Files.createTempDirectory(temp.root.toPath(), "managed")
+        val (origin, code) = Server(exe, library, state).use { it.address to it.pairing }
+        val settings = JsonObject().apply {
+            addProperty("library", library.toString())
+            addProperty("listen", origin.removePrefix("https://"))
+        }
+        state.resolve("service.json").toFile().writeText(settings.toString())
+        val process = ProcessBuilder(exe, "run-service", state.toString()).redirectErrorStream(true).start()
+        try {
+            val output = process.inputStream.bufferedReader()
+            check(output.lineSequence().any { it.startsWith("Listening on ") })
+            val remote = Remote(origin, code) { it.openConnection(Proxy.NO_PROXY) }
+            remote.manifest()
+            fun waitForReport(phase: String): JsonObject {
+                val record = state.resolve("versions.lock").toFile()
+                repeat(500) {
+                    // Poll the same live record as the dashboard. It can be mid-rewrite.
+                    val report = runCatching {
+                        JsonParser.parseString(record.readText()).asJsonObject
+                            .getAsJsonObject("progress")?.getAsJsonObject("report")
+                    }.getOrNull()
+                    if (report?.get("phase")?.asString == phase) return report
+                    Thread.sleep(10)
+                }
+                error("No $phase report reached the server")
+            }
+            remote.report(SyncReport("files", 8190, 3, 100, 7, 35))
+            val current = waitForReport("files")
+            assertEquals(7, current["remaining_minutes"].asInt)
+            assertEquals(35, current["percent"].asInt)
+            assertEquals(8190, current["elapsed_ms"].asLong)
+            remote.cancel()
+            remote.report(SyncReport("stopped", 8460))
+            assertEquals(8460, waitForReport("stopped")["elapsed_ms"].asLong)
+        } finally {
+            process.destroy()
+            if (!process.waitFor(5, TimeUnit.SECONDS)) process.destroyForcibly().waitFor()
+        }
     }
 
     private fun populate(vararg roots: Path) {

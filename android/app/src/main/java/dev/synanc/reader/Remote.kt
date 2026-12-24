@@ -12,6 +12,9 @@ import java.security.MessageDigest
 import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.util.Base64
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
@@ -62,6 +65,8 @@ internal class Remote(address: String, code: String, private val connect: (URL) 
     @Volatile var cancelled = false
         private set
     @Volatile private var active: HttpsURLConnection? = null
+    private var syncId: String? = null
+    private var lastReport: SyncReport? = null
     private val origin: URI
     private val auth: String
     private val socketFactory: SSLSocketFactory
@@ -98,19 +103,54 @@ internal class Remote(address: String, code: String, private val connect: (URL) 
         if (cancelled) throw InterruptedIOException()
     }
 
-    // Each sync uses one Remote and closes a response before opening the next.
+    private fun connection(path: String): HttpsURLConnection {
+        val conn = connect(origin.resolve(path).toURL()) as HttpsURLConnection
+        conn.sslSocketFactory = socketFactory
+        conn.hostnameVerifier = hostnameVerifier
+        conn.instanceFollowRedirects = false
+        conn.useCaches = false
+        conn.setRequestProperty("Authorization", auth)
+        conn.setRequestProperty("Accept-Encoding", "identity")
+        return conn
+    }
+
+    // Progress is optional. A slow dashboard must never block a sync, take over
+    // its cancellable connection or accumulate a backlog of obsolete reports.
+    fun report(sample: SyncReport) {
+        val id = syncId ?: return
+        val previous = lastReport
+        if (previous?.phase == sample.phase && sample.elapsedMillis - previous.elapsedMillis < 3000) return
+        lastReport = sample
+        if (sample.total == 0) syncId = null
+        reports.execute {
+            try {
+                val conn = connection("/v$SYNC_PROTOCOL/progress")
+                try {
+                    conn.connectTimeout = 2000
+                    conn.readTimeout = 2000
+                    conn.requestMethod = "POST"
+                    conn.setRequestProperty("Synanc-Sync-Id", id)
+                    conn.setRequestProperty("Synanc-Progress", sample.header())
+                    conn.doOutput = true
+                    conn.setFixedLengthStreamingMode(0)
+                    conn.outputStream.close()
+                    conn.responseCode
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (_: Exception) {
+                // Android can also throw a runtime exception when a network disappears.
+                // Do not let a diagnostic request kill the process or interrupt the sync.
+            }
+        }
+    }
+
     private fun open(path: String): InputStream {
         checkRunning()
-        val conn = connect(origin.resolve(path).toURL()) as HttpsURLConnection
+        val conn = connection(path)
         try {
-            conn.sslSocketFactory = socketFactory
-            conn.hostnameVerifier = hostnameVerifier
-            conn.instanceFollowRedirects = false
-            conn.useCaches = false
             conn.connectTimeout = 10_000
             conn.readTimeout = 120_000
-            conn.setRequestProperty("Authorization", auth)
-            conn.setRequestProperty("Accept-Encoding", "identity")
             if (path == MANIFEST_PATH) conn.setRequestProperty("Synanc-Reader-Version", BuildConfig.VERSION_NAME)
             active = conn
             checkRunning()
@@ -124,6 +164,9 @@ internal class Remote(address: String, code: String, private val connect: (URL) 
                     else -> "The laptop could not complete the request."
                 }
                 throw IOException("$message (HTTP $status)")
+            }
+            if (path == MANIFEST_PATH) {
+                syncId = conn.getHeaderField("Synanc-Sync-Id")?.takeIf { it.matches(Regex("[0-9a-f]{16}")) }
             }
             return object : FilterInputStream(conn.inputStream) {
                 override fun read(bytes: ByteArray, offset: Int, length: Int): Int {
@@ -147,8 +190,18 @@ internal class Remote(address: String, code: String, private val connect: (URL) 
     }
 
     fun manifest(timings: SyncTimings? = null): Manifest = timings.measure(Step.MANIFEST) {
+        syncId = null
+        lastReport = null
         open(MANIFEST_PATH).use(::readManifest)
     }
 
     fun blob(book: Book): InputStream = open("/v$SYNC_PROTOCOL/blobs/${book.sha256}")
+
+    private companion object {
+        val reports = ThreadPoolExecutor(
+            0, 1, 10, TimeUnit.SECONDS, ArrayBlockingQueue(1),
+            { task -> Thread(task, "synanc-progress").apply { isDaemon = true } },
+            ThreadPoolExecutor.DiscardOldestPolicy(),
+        )
+    }
 }

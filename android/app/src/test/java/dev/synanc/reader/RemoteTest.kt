@@ -2,12 +2,14 @@ package dev.synanc.reader
 
 import org.junit.Assert.*
 import org.junit.Test
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.InterruptedIOException
 import java.net.URL
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit.SECONDS
 
 private class StalledRequest(url: URL, val responseHeaders: Boolean) : TestConnection(url) {
@@ -28,6 +30,47 @@ private class StalledRequest(url: URL, val responseHeaders: Boolean) : TestConne
 }
 
 class RemoteTest {
+    @Test fun stalledReportingNeverBlocksBookTransfersOrLosesTheFinalUpdate() {
+        val received = LinkedBlockingQueue<String>()
+        val release = CountDownLatch(1)
+        val id = "0123456789abcdef"
+        val json = """{"version":1,"library":"${"0".repeat(32)}","files":[],"ignored":[]}"""
+        val remote = Remote("localhost", "a".repeat(64)) { url ->
+            object : TestConnection(url) {
+                override fun getHeaderField(name: String) = if (name == "Synanc-Sync-Id") id else null
+                override fun getInputStream() = if (url.path.endsWith("manifest")) json.byteInputStream()
+                    else "book".byteInputStream()
+                override fun getOutputStream() = ByteArrayOutputStream()
+                override fun getResponseCode(): Int {
+                    if (url.path != "/v1/progress") return 200
+                    check(requestMethod == "POST" && !instanceFollowRedirects)
+                    check(getRequestProperty("Synanc-Sync-Id") == id)
+                    received.add(getRequestProperty("Synanc-Progress"))
+                    if (release.count > 0) {
+                        check(release.await(10, SECONDS))
+                        throw IOException("lost connection")
+                    }
+                    return 204
+                }
+            }
+        }
+        remote.manifest()
+        val first = SyncReport("paths", 100, 1, 100)
+        val stopped = SyncReport("stopped", 30_000)
+        try {
+            remote.report(first)
+            assertEquals(first.header(), received.poll(5, SECONDS))
+            for (i in 1..9) remote.report(SyncReport("files", i * 3000L, i, 100))
+            val book = book("local name", "book".toByteArray())
+            remote.blob(book).use { assertEquals("book", it.reader().readText()) }
+            remote.cancel()
+            remote.report(stopped)
+        } finally {
+            release.countDown()
+        }
+        assertEquals(stopped.header(), received.poll(5, SECONDS))
+    }
+
     private fun manifest(
         version: String, status: Int = 200, advertised: String? = null, extra: String = "",
     ): Manifest {

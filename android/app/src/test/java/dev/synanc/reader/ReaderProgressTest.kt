@@ -11,10 +11,31 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 class ReaderProgressTest {
     private var time = 0L
-    private val timings = SyncTimings()
+    private val timings = SyncTimings { time * 1_000_000 }
     private val updates = mutableListOf<Pair<String, String>>()
     private val progress = ReaderProgress(RuntimeEnvironment.getApplication(), timings, 0, { time }) { text, path ->
         updates.add(text to path)
+    }
+
+    @Test fun theDashboardGetsTheSameEstimateAtTheMeasuredSpeedWithoutPaths() {
+        for (secondsPerFile in listOf(1L, 4L)) {
+            time = 0
+            val samples = mutableListOf<SyncReport>()
+            val reader = ReaderProgress(RuntimeEnvironment.getApplication(), timings, 0, { time }, samples::add) {
+                text, path -> updates.add(text to path)
+            }
+            for (i in 1..11) {
+                time = (i - 1) * secondsPerFile * 1000
+                reader.begin(Progress(SyncPhase.FILES, i, 250, "Private shelf/Title $i", 1024))
+            }
+            assertNull(samples.first().remainingMinutes)
+            val expectedMinutes = 4L * secondsPerFile
+            val last = samples.last()
+            assertEquals(expectedMinutes, last.remainingMinutes)
+            assertTrue(updates.last().first.endsWith("About $expectedMinutes min left in this step"))
+            assertFalse(last.header().contains("Private shelf"))
+            assertFalse(last.header().contains("Title"))
+        }
     }
 
     @Test fun estimatesUseCompletedItemsInThisPassAndResetImmediatelyBetweenPasses() {
@@ -43,14 +64,30 @@ class ReaderProgressTest {
         timings.verifiedBytes = 4000
         timings.downloadedBytes = 2000
         progress.begin(Progress(SyncPhase.FILES, 1, 1, "new edition", 1000))
+        timings.switchTo(Step.VERIFY)
         timings.verifiedBytes += 250
         time = 10_000
         progress.refresh()
         assertTrue(updates.last().first.contains("Checking this file · 25%\nUnder 1 min"))
         timings.verifiedBytes += 750
+        timings.switchTo(Step.DOWNLOAD)
         timings.downloadedBytes += 100
         time = 11_000
         progress.refresh()
-        assertTrue(updates.last().first.contains("Downloading this file · 10%\nAbout 2 min"))
+        assertTrue(updates.last().first.contains("Downloading this file · 10%\nElapsed"))
+        time = 16_000
+        progress.refresh()
+        assertTrue(updates.last().first.contains("Downloading this file · 10%\nUnder 1 min"))
+    }
+
+    @Test fun theFinalLargeBookUsesItsOwnRateAfterManySmallBooks() {
+        progress.begin(Progress(SyncPhase.FILES, 1, 100, "small", 5))
+        time = 10_000
+        progress.begin(Progress(SyncPhase.FILES, 100, 100, "large", 100_000_000))
+        timings.switchTo(Step.DOWNLOAD)
+        timings.downloadedBytes += 10_000_000
+        time += 60_000
+        progress.refresh()
+        assertTrue(updates.last().first.endsWith("About 9 min left in this step"))
     }
 }
