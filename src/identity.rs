@@ -122,11 +122,26 @@ fn new_token() -> Result<Vec<u8>> {
 }
 
 fn generate_credentials(state: &Path) -> Result<Credentials> {
+    // Without extensions, macOS LibreSSL can emit a v1 certificate. Rustls requires v3.
+    const REQUEST: &str = "[req]
+prompt = no
+distinguished_name = subject
+x509_extensions = server
+
+[subject]
+CN = synanc
+
+[server]
+basicConstraints = critical,CA:FALSE
+extendedKeyUsage = serverAuth
+";
+
     let temp = tempfile::tempdir_in(state)?;
+    fs::write(temp.path().join("request.cnf"), REQUEST)?;
     let output = Command::new("openssl")
         .current_dir(temp.path())
         .args(["req", "-x509", "-newkey", "rsa:2048", "-sha256", "-nodes"])
-        .args(["-days", "3650", "-subj", "/CN=synanc"])
+        .args(["-days", "3650", "-config", "request.cnf"])
         .args(["-keyout", "key.pem", "-out", "cert.pem"])
         .output()
         .context("running openssl to create the laptop certificate")?;

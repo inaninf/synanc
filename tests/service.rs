@@ -118,6 +118,27 @@ impl Drop for Running {
 }
 
 #[test]
+fn first_install_needs_no_system_openssl_config() -> Result<()> {
+    let fixture = Fixture::new()?;
+    // A fresh installation must supply the X.509 extensions that rustls needs
+    // even when the host has no certificate request defaults.
+    let output = fixture
+        .process()?
+        .env("OPENSSL_CONF", fixture.root().join("missing.cnf"))
+        .args(["install", "Reader's books & notes"])
+        .output()?;
+    ensure!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let original = fixture.success(&["pairing", "--print-only"])?;
+    fixture.success(&["install"])?;
+    assert!(fixture.success(&["pairing", "--print-only"])? == original);
+    Ok(())
+}
+
+#[test]
 fn update_and_removal_preserve_pairing_and_catalog() -> Result<()> {
     let fixture = Fixture::new()?;
     let home = fixture.root();
