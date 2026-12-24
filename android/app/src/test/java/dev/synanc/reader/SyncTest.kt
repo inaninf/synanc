@@ -38,7 +38,7 @@ internal class MemoryRecords : Records {
         }
     }
 
-    override fun plannedCreations(): Set<String> = creations.toSet()
+    override fun plannedCreations() = creations.mapTo(HashSet()) { PlannedCreation(it) }
     override fun planCreations(paths: Collection<String>) { creations.addAll(paths) }
     override fun clearCreations() = creations.clear()
     override fun entries(): Map<String, String> = files.toMap()

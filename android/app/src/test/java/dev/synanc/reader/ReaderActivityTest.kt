@@ -272,7 +272,7 @@ class ReaderActivityTest {
             Index(context).use { index ->
                 val records = index.bind(storage, "Books", library).records
                 assertEquals(PendingAddition(pending), records.pending)
-                assertEquals(setOf(pending.path), records.plannedCreations())
+                assertEquals(setOf(PlannedCreation(pending.path)), records.plannedCreations())
                 assertEquals(mapOf(managed.path to managed.sha256), records.entries())
             }
         }

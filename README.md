@@ -304,6 +304,9 @@ file aside on the reader and retry. This protects the other planned locations to
 an unrelated download fails first.
 It also reserves names vacated by a move or removal until the sync succeeds. This includes
 managed copies it discovers are missing, for example after you move a conflicting folder aside.
+On a case-insensitive card, a reservation also protects other spellings of the same file.
+Older reader versions could combine distinct names in one reservation. After an upgrade, those
+older reservations keep their broader protection until a sync succeeds.
 
 During a rename or removal, the reader moves the book into staging before forgetting its old
 path. After an interruption it rechecks an unstaged source and gives up the old name if the

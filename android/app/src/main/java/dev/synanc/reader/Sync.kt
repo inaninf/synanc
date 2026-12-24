@@ -29,6 +29,9 @@ internal data class PendingMove(val from: String, val book: Book, val direct: Bo
 internal data class PendingAddition(val book: Book) : PendingChange
 internal data class PendingRemoval(val path: String) : PendingChange
 
+// Older indexes saved just one spelling for an entire case-folded group.
+internal data class PlannedCreation(val path: String, val legacy: Boolean = false)
+
 internal interface Records {
     // One outstanding filesystem change per destination. Clear it before starting another.
     var pending: PendingChange?
@@ -36,7 +39,7 @@ internal interface Records {
     fun transaction(update: () -> Unit)
     // These names were vacant when planned. Keep them through failed batches.
     // Only an entry in the book index establishes ownership.
-    fun plannedCreations(): Set<String>
+    fun plannedCreations(): Set<PlannedCreation>
     fun planCreations(paths: Collection<String>)
     fun clearCreations()
     // An empty digest keeps the path managed but forces verification before reuse.
@@ -236,8 +239,11 @@ internal class Destination(
     val retired: Path = stage.resolve("retired")
 }
 
-private fun requireVacant(target: Path, attrs: BasicFileAttributes? = attributes(target)) {
-    check(attrs == null) { "Move the conflicting file at $target aside and run sync again." }
+private fun conflict(target: Path): Nothing =
+    error("Move the conflicting file at $target aside and run sync again.")
+
+private fun requireVacant(target: Path) {
+    if (attributes(target) != null) conflict(target)
 }
 
 private enum class InstallMode { CREATE, ADOPT_OR_REPLACE, MANAGED }
@@ -246,10 +252,16 @@ private enum class InstallMode { CREATE, ADOPT_OR_REPLACE, MANAGED }
 // target, including moves waiting for unrelated downloads to finish.
 private class InstallPlan(private val destination: Destination, private val paths: ManifestPaths) {
     private val records = destination.records
-    private val creations = records.plannedCreations().mapTo(HashSet(), paths.key)
+    private val creations = records.plannedCreations().groupByTo(HashMap()) { paths.key(it.path) }
+
+    private fun planned(path: String) = creations[paths.key(path)].orEmpty().any { it.path == path }
+
+    private fun remember(path: String) {
+        creations.getOrPut(paths.key(path)) { mutableListOf() }.add(PlannedCreation(path))
+    }
 
     fun pathsToCheck(books: List<Book>, indexed: Set<String>) =
-        books.filter { it.path !in indexed && paths.key(it.path) !in creations }
+        books.filter { it.path !in indexed && !planned(it.path) }
 
     fun prepare(
         candidates: List<Book>,
@@ -262,14 +274,16 @@ private class InstallPlan(private val destination: Destination, private val path
             checking(index + 1, book.path)
             if (attributes(destination.resolveBook(book.path)) == null) {
                 additions.add(book.path)
-                creations.add(paths.key(book.path))
+                remember(book.path)
             }
         }
         if (additions.isNotEmpty()) records.planCreations(additions)
     }
 
     private fun reserve(path: String) {
-        if (creations.add(paths.key(path))) records.planCreations(listOf(path))
+        if (planned(path)) return
+        records.planCreations(listOf(path))
+        remember(path)
     }
 
     fun reserveVacatedName(path: String) = reserve(path)
@@ -287,9 +301,13 @@ private class InstallPlan(private val destination: Destination, private val path
         }
         // A previous attempt may have installed this book before it stopped.
         if (indexedDigest != null) return InstallMode.MANAGED
-        if (paths.key(path) !in creations) return InstallMode.ADOPT_OR_REPLACE
-        requireVacant(target, attrs)
-        return InstallMode.CREATE
+        // A folding match alone cannot tell whether this is the reserved location.
+        for (plan in creations[paths.key(path)].orEmpty()) {
+            if (plan.legacy || plan.path == path || sameRegularFile(destination.resolveBook(plan.path), target)) {
+                conflict(target)
+            }
+        }
+        return InstallMode.ADOPT_OR_REPLACE
     }
 
     // Keep a relinquished name protected through failed batches, even when
@@ -309,13 +327,16 @@ private class InstallPlan(private val destination: Destination, private val path
         }
         reserve(path)
         for (alias in records.entries().keys) {
-            if (alias != path && paths.key(alias) == key && couldBeSameName(alias)) records.forget(alias)
+            if (alias != path && paths.key(alias) == key && couldBeSameName(alias)) {
+                reserve(alias)
+                records.forget(alias)
+            }
         }
     }
 
     fun mustRedirect(path: String): Boolean {
         val name = paths.key(path)
-        return destination.layoutChanged(path, name, paths) || name in paths.ignored || name !in paths.files
+        return destination.layoutChanged(path, name, paths) || paths.files[name] != path
     }
 
     // Check the new layout before trying to traverse an obsolete ancestor.
@@ -468,6 +489,7 @@ private fun sameRegularFile(a: Path, b: Path): Boolean =
 private fun Destination.reconcileSpellings(
     indexed: MutableMap<String, String>,
     paths: ManifestPaths,
+    plan: InstallPlan,
     checkRunning: () -> Unit,
 ) {
     for ((key, spellings) in indexed.keys.groupBy(paths.key)) {
@@ -483,15 +505,15 @@ private fun Destination.reconcileSpellings(
             val target = resolveBook(requested)
             names[requested] = target
             if (requested in indexed && attributes(target) == null) {
-                records.invalidate(requested)
-                indexed[requested] = ""
+                plan.releaseMissing(requested)
+                indexed.remove(requested)
             }
         }
         for (path in spellings) {
             if (path == requested) continue
             val old = resolveBook(path)
             if (attributes(old) == null) {
-                records.forget(path)
+                plan.releaseMissing(path)
                 indexed.remove(path)
                 continue
             }
@@ -564,7 +586,7 @@ internal fun Destination.synchronize(
     }
     if (recovered != null && recovered in manifest.files) counts.adopted++
     val unmatched = records.entries().toMutableMap()
-    if (foldCase) reconcileSpellings(unmatched, paths, checkRunning)
+    if (foldCase) reconcileSpellings(unmatched, paths, plan, checkRunning)
     val moveSources = HashMap<String, ArrayDeque<String>>()
     val entries = unmatched.iterator()
     for ((path, digest) in entries) {

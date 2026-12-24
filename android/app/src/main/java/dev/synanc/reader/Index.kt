@@ -7,7 +7,7 @@ import android.database.sqlite.SQLiteOpenHelper
 import java.nio.file.Files
 import java.nio.file.Path
 
-internal class Index(context: Context) : SQLiteOpenHelper(context, "index.sqlite3", null, 5) {
+internal class Index(context: Context) : SQLiteOpenHelper(context, "index.sqlite3", null, 6) {
     init {
         setWriteAheadLoggingEnabled(true)
     }
@@ -20,16 +20,24 @@ internal class Index(context: Context) : SQLiteOpenHelper(context, "index.sqlite
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        check(oldVersion in 1..4 && newVersion == 5) { "Unknown index version $oldVersion" }
+        check(oldVersion in 1..5 && newVersion == 6) { "Unknown index version $oldVersion" }
+        if (oldVersion == 5) {
+            // An older plan could have omitted other spellings that were also vacant.
+            db.execSQL("ALTER TABLE creations ADD COLUMN legacy INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("UPDATE creations SET legacy = 1")
+            return
+        }
         if (oldVersion < 4) upgradePending(db, oldVersion)
         createCreations(db)
         // The old journal did not distinguish a vacant addition from a
         // first-sync replacement. Preserve any unclaimed file on retry.
-        db.execSQL("INSERT INTO creations SELECT root, target FROM pending WHERE target IS NOT NULL")
+        db.execSQL("INSERT INTO creations (root, path, legacy) " +
+            "SELECT root, target, 1 FROM pending WHERE target IS NOT NULL")
     }
 
     private fun createCreations(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE creations (root TEXT, path TEXT, PRIMARY KEY (root, path))")
+        db.execSQL("CREATE TABLE creations (root TEXT, path TEXT, legacy INTEGER NOT NULL DEFAULT 0, " +
+            "PRIMARY KEY (root, path))")
     }
 
     private fun upgradePending(db: SQLiteDatabase, oldVersion: Int) {
@@ -178,10 +186,10 @@ internal class Index(context: Context) : SQLiteOpenHelper(context, "index.sqlite
                     db.insertOrThrow("pending", null, row)
                 }
 
-            override fun plannedCreations(): Set<String> {
-                val names = HashSet<String>()
-                db.rawQuery("SELECT path FROM creations WHERE root = ?", arrayOf(key)).use {
-                    while (it.moveToNext()) names.add(it.getString(0))
+            override fun plannedCreations(): Set<PlannedCreation> {
+                val names = HashSet<PlannedCreation>()
+                db.rawQuery("SELECT path, legacy FROM creations WHERE root = ?", arrayOf(key)).use {
+                    while (it.moveToNext()) names.add(PlannedCreation(it.getString(0), it.getInt(1) != 0))
                 }
                 return names
             }

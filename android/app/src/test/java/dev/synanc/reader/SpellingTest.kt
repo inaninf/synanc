@@ -48,6 +48,16 @@ class SpellingTest {
         }
     }
 
+    private fun Path.interruptAddition(name: String) = openIndex { bound ->
+        val item = book(name, "story".toByteArray())
+        val destination = Destination(bound.root, bound.stage, stopAfterIntent(bound.records))
+        val failure = assertThrows(IOException::class.java) {
+            destination.synchronize(Manifest("library", listOf(item), emptySet()), false,
+                { "story".byteInputStream() }, {}, {})
+        }
+        assertEquals("after intent", failure.message)
+    }
+
     @Test fun retryAndRollbackAfterCaseOnlyRenames() {
         for (interruptFirst in listOf(false, true)) for (rollback in listOf(false, true)) {
             onCard { card ->
@@ -193,6 +203,72 @@ class SpellingTest {
         }
         card.sync(other, "new")
         assertFalse(Files.exists(card.resolve("Books/$source")))
+    }
+
+    @Test fun anInterruptedAdditionDoesNotBlockAdoptingADistinctExistingBook() = onCard { card ->
+        val other = book("Strasse", "existing".toByteArray())
+        card.openIndex { Files.write(it.root.resolve(other.path), "existing".toByteArray()) }
+        card.interruptAddition("Stra\u00dfe")
+        card.openIndex { bound ->
+            val counts = bound.synchronize(Manifest("library", listOf(other), emptySet()), false,
+                { error("should adopt the existing book") }, {}, {})
+            assertEquals(Counts(adopted = 1), counts)
+            assertEquals(setOf(other.path), bound.records.entries().keys)
+        }
+    }
+
+    @Test fun eachDistinctVacancyStaysProtectedThroughRepeatedFailures() = onCard { card ->
+        card.interruptAddition("Stra\u00dfe")
+        card.interruptAddition("Strasse")
+        val note = Files.write(card.resolve("Books/Strasse"), "mine".toByteArray())
+        assertThrows(IllegalStateException::class.java) { card.sync("Strasse", "new") }
+        assertEquals("mine", note.readText())
+    }
+
+    @Test fun anUpgradeKeepsAnOlderReservationForTheWholeCaseGroup() = onCard { card ->
+        val root = Files.createDirectory(card.resolve("Books"))
+        val stage = Files.createTempDirectory(root, ".synanc-")
+        val key = root.toString()
+        RuntimeEnvironment.getApplication().openOrCreateDatabase("index.sqlite3", 0, null).use { db ->
+            db.execSQL("CREATE TABLE folders (root TEXT PRIMARY KEY, library TEXT NOT NULL, stage TEXT NOT NULL)")
+            db.execSQL("CREATE TABLE books (root TEXT, path TEXT, sha256 TEXT NOT NULL, PRIMARY KEY (root, path))")
+            db.execSQL("CREATE TABLE pending (root TEXT PRIMARY KEY, source TEXT, target TEXT, " +
+                "size INTEGER, sha256 TEXT, direct_move INTEGER NOT NULL DEFAULT 0)")
+            db.execSQL("CREATE TABLE creations (root TEXT, path TEXT, PRIMARY KEY (root, path))")
+            db.execSQL("INSERT INTO folders VALUES (?, 'library', ?)", arrayOf(key, stage.fileName.toString()))
+            db.execSQL("INSERT INTO creations VALUES (?, ?)", arrayOf(key, "Stra\u00dfe"))
+            db.version = 5
+        }
+        val note = Files.write(root.resolve("Strasse"), "mine".toByteArray())
+        repeat(2) { assertThrows(IllegalStateException::class.java) { card.sync("Strasse", "new") } }
+        assertEquals("mine", note.readText())
+        Files.move(note, root.resolve("saved"))
+        card.sync("Strasse", "new")
+        card.openIndex { assertTrue(it.records.plannedCreations().isEmpty()) }
+    }
+
+    @Test fun aStagedMoveCanBypassAnOccupiedDistinctOldSpelling() = onCard { card ->
+        card.sync("old", "story")
+        val target = book("Stra\u00dfe", "story".toByteArray())
+        card.openIndex { bound ->
+            val records = object : Records by bound.records {
+                override fun forget(path: String) = throw IOException("after staging")
+            }
+            val destination = Destination(bound.root, bound.stage, records)
+            val failure = assertThrows(IOException::class.java) {
+                destination.synchronize(Manifest("library", listOf(target), emptySet()), false,
+                    { error("unexpected download") }, {}, {})
+            }
+            assertEquals("after staging", failure.message)
+        }
+        val note = Files.write(card.resolve("Books/${target.path}"), "mine".toByteArray(), CREATE_NEW)
+        card.openIndex { bound ->
+            val latest = Manifest("library", listOf(target.copy(path = "Strasse")), emptySet())
+            val counts = bound.synchronize(latest, false, { error("unexpected download") }, {}, {})
+            assertEquals(Counts(moved = 1), counts)
+            assertEquals("story", bound.root.resolve("Strasse").readText())
+            assertEquals("mine", note.readText())
+        }
     }
 
     @Test fun aPlannedCreationCannotClaimAnUnrelatedFileUnderAnotherSpelling() = onCard { card ->
