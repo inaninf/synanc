@@ -1,0 +1,62 @@
+name: CI
+
+on:
+    push:
+        branches: [main]
+    pull_request:
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: true
+
+jobs:
+    macos:
+        name: Server on macOS
+        runs-on: macos-26
+        timeout-minutes: 15
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+            - run: cargo test --workspace --all-features --locked
+
+    linux:
+        name: Server and Android reader on Linux
+        runs-on: ubuntu-24.04
+        timeout-minutes: 40
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  # The upgrade and signing tests build an earlier revision with git archive.
+                  fetch-depth: 0
+                  persist-credentials: false
+
+            - name: Prepare build tools
+              run: |
+                  sudo apt-get update
+                  sudo apt-get install -y --no-install-recommends just
+                  rustup component add rustfmt clippy
+                  rustup target add aarch64-linux-android
+                  echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
+                  echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+
+            - name: Check Rust formatting and lints
+              run: |
+                  cargo fmt --all --check
+                  cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+            - name: Run Rust, Python and Android tests with a loopback server
+              run: just test
+
+            - name: Build the ARM64 reader and device test APKs
+              run: ./android/gradlew -p android assembleDebug assembleProbe
+
+            - name: Test reader-first and server-first upgrades
+              run: just test-compat
+
+            - name: Verify both release APKs with a disposable signing key
+              run: just test-signing

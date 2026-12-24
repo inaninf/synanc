@@ -339,9 +339,15 @@ file or directory somewhere safe on the reader, then sync again to install the n
 
 ## Test
 
-`just test` runs the Rust, Python and Android host suites, including real loopback
-syncs. `just test-dashboard`, `just test-storage` and `just test-device` run the
-environment-specific checks described below.
+[CI](.github/workflows/ci.yml) runs on pushes to `main` and on pull requests.
+You can also start it from the Actions tab on GitHub.
+Both the macOS and Linux jobs test the Rust server.
+The Linux job also runs rustfmt and Clippy, builds the Android APKs and runs
+`just test`, `just test-compat` and `just test-signing`.
+
+`just test` runs the Rust, Python and Android host suites, including real loopback syncs.
+Run `just test-dashboard`, `just test-storage` and `just test-device` locally for the
+Firefox, isolated volume and device checks described below.
 
 `just test-compat` builds both sides at the last pre-versioning commit (`7cc8e18`)
 and from the current checkout. Keep that commit in local Git history. Add `--offline`
