@@ -173,6 +173,28 @@ class SyncTest {
         assertEquals(item.sha256, records.entries()[item.path])
     }
 
+    @Test fun overallProgressCountsEachOldPathOnceAcrossMovesAndCleanup() {
+        val original = book("old.epub", "same".toByteArray())
+        val moved = original.copy(path = "Shelf/new.epub")
+        val added = book("added.epub", "new".toByteArray())
+        val removed = book("removed.epub", "remove".toByteArray())
+        records.record(original)
+        records.record(removed)
+        root.resolve(original.path).toFile().writeText("same")
+        root.resolve(removed.path).toFile().writeText("remove")
+        val progress = mutableListOf<Progress>()
+        val result = destination.synchronize(Manifest("lib", listOf(moved, added), emptySet()), false, {
+            assertEquals(added, it)
+            "new".byteInputStream()
+        }, {}, progress::add)
+        assertEquals(Counts(downloaded = 1, moved = 1, removed = 1), result)
+        assertEquals(listOf(
+            SyncPhase.PATHS, SyncPhase.PATHS, SyncPhase.FILES, SyncPhase.FILES,
+            SyncPhase.MOVES, SyncPhase.CLEANUP,
+        ), progress.map { it.phase })
+        assertEquals(listOf(0, 16, 33, 50, 66, 83), progress.map { it.overallPercent })
+    }
+
     @Test fun cancellingAnAdditionReportsItsPositionAndSkipsPendingRemovals() {
         val unchanged = book("first.epub", byteArrayOf())
         val added = book("second.epub", "new".toByteArray())
@@ -190,8 +212,8 @@ class SyncTest {
             }, { if (cancelled) throw InterruptedIOException() }, { progress.add(it) })
         }
         assertEquals(listOf(
-            Progress(SyncPhase.PATHS, 1, 1, added.path),
-            Progress(SyncPhase.FILES, 1, 1, added.path, added.size),
+            Progress(SyncPhase.PATHS, 1, 1, added.path, overallPercent = 0),
+            Progress(SyncPhase.FILES, 1, 1, added.path, added.size, 33),
         ), progress)
         assertFalse(Files.exists(stage.resolve("partial")))
         assertFalse(Files.exists(root.resolve(added.path)))
@@ -521,7 +543,7 @@ class SyncTest {
                 if (first.path in records.entries()) throw InterruptedIOException()
             }, { progress.add(it) })
         }
-        assertEquals(Progress(SyncPhase.MOVES, 1, 2, first.path, first.size), progress.last())
+        assertEquals(Progress(SyncPhase.MOVES, 1, 2, first.path, first.size, 57), progress.last())
         assertEquals("copy", root.resolve(first.path).toFile().readText())
         assertFalse(Files.exists(root.resolve(second.path)))
         assertEquals(2, original.count { Files.exists(root.resolve(it)) })

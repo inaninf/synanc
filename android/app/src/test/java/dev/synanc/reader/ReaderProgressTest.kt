@@ -13,8 +13,9 @@ class ReaderProgressTest {
     private var time = 0L
     private val timings = SyncTimings { time * 1_000_000 }
     private val updates = mutableListOf<Pair<String, String>>()
-    private val progress = ReaderProgress(RuntimeEnvironment.getApplication(), timings, 0, { time }) { text, path ->
-        updates.add(text to path)
+    private val reports = mutableListOf<SyncReport>()
+    private val progress = ReaderProgress(RuntimeEnvironment.getApplication(), timings, 0, { time }, reports::add) {
+        text, item -> updates.add(text to item.path)
     }
 
     @Test fun theDashboardGetsTheSameEstimateAtTheMeasuredSpeedWithoutPaths() {
@@ -22,16 +23,17 @@ class ReaderProgressTest {
             time = 0
             val samples = mutableListOf<SyncReport>()
             val reader = ReaderProgress(RuntimeEnvironment.getApplication(), timings, 0, { time }, samples::add) {
-                text, path -> updates.add(text to path)
+                text, item -> updates.add(text to item.path)
             }
             for (i in 1..11) {
                 time = (i - 1) * secondsPerFile * 1000
-                reader.begin(Progress(SyncPhase.FILES, i, 250, "Private shelf/Title $i", 1024))
+                reader.begin(Progress(SyncPhase.FILES, i, 250, "Private shelf/Title $i", 1024, (i - 1) * 100 / 250))
             }
             assertNull(samples.first().remainingMinutes)
             val expectedMinutes = 4L * secondsPerFile
             val last = samples.last()
             assertEquals(expectedMinutes, last.remainingMinutes)
+            assertEquals(4, last.overallPercent)
             assertTrue(updates.last().first.endsWith("About $expectedMinutes min left in this step"))
             assertFalse(last.header().contains("Private shelf"))
             assertFalse(last.header().contains("Title"))
@@ -40,30 +42,30 @@ class ReaderProgressTest {
 
     @Test fun estimatesUseCompletedItemsInThisPassAndResetImmediatelyBetweenPasses() {
         time = 30_000
-        progress.begin(Progress(SyncPhase.PATHS, 1, 5000, "first"))
+        progress.begin(Progress(SyncPhase.PATHS, 1, 5000, "first", overallPercent = 0))
         assertEquals("Checking paths 1 of 5000\nElapsed 00:30" to "first", updates.single())
         time += 900
-        progress.begin(Progress(SyncPhase.PATHS, 2, 5000, "second"))
+        progress.begin(Progress(SyncPhase.PATHS, 2, 5000, "second", overallPercent = 0))
         assertEquals(1, updates.size)
         time += 9100
-        progress.begin(Progress(SyncPhase.PATHS, 11, 5000, "next"))
+        progress.begin(Progress(SyncPhase.PATHS, 11, 5000, "next", overallPercent = 0))
         assertEquals("Checking paths 11 of 5000\nAbout 1 h 24 min left in this step" to "next", updates.last())
 
-        progress.begin(Progress(SyncPhase.FILES, 1, 15, "a", 1024))
+        progress.begin(Progress(SyncPhase.FILES, 1, 15, "a", 1024, 50))
         assertEquals("Syncing file 1 of 15\nElapsed 00:40" to "a", updates.last())
         time += 30_000
-        progress.begin(Progress(SyncPhase.FILES, 4, 15, "b", 1024))
+        progress.begin(Progress(SyncPhase.FILES, 4, 15, "b", 1024, 60))
         assertTrue(updates.last().first.endsWith("About 2 min left in this step"))
-        progress.begin(Progress(SyncPhase.MOVES, 1, 3, "c", 1024))
+        progress.begin(Progress(SyncPhase.MOVES, 1, 3, "c", 1024, 80))
         assertTrue(updates.last().first.startsWith("Moving file 1 of 3\nElapsed"))
-        progress.begin(Progress(SyncPhase.CLEANUP, 1, 2, "d"))
+        progress.begin(Progress(SyncPhase.CLEANUP, 1, 2, "d", overallPercent = 90))
         assertTrue(updates.last().first.startsWith("Cleaning up 1 of 2\nElapsed"))
     }
 
     @Test fun aSlowReplacementSeparatesLocalReadsFromDownloadProgress() {
         timings.verifiedBytes = 4000
         timings.downloadedBytes = 2000
-        progress.begin(Progress(SyncPhase.FILES, 1, 1, "new edition", 1000))
+        progress.begin(Progress(SyncPhase.FILES, 1, 1, "new edition", 1000, 50))
         timings.switchTo(Step.VERIFY)
         timings.verifiedBytes += 250
         time = 10_000
@@ -78,12 +80,14 @@ class ReaderProgressTest {
         time = 16_000
         progress.refresh()
         assertTrue(updates.last().first.contains("Downloading this file · 10%\nUnder 1 min"))
+        assertEquals(listOf(null, 25, 10, 10), reports.map { it.percent })
+        assertEquals(setOf(50), reports.map { it.overallPercent }.toSet())
     }
 
     @Test fun theFinalLargeBookUsesItsOwnRateAfterManySmallBooks() {
-        progress.begin(Progress(SyncPhase.FILES, 1, 100, "small", 5))
+        progress.begin(Progress(SyncPhase.FILES, 1, 100, "small", 5, 0))
         time = 10_000
-        progress.begin(Progress(SyncPhase.FILES, 100, 100, "large", 100_000_000))
+        progress.begin(Progress(SyncPhase.FILES, 100, 100, "large", 100_000_000, 99))
         timings.switchTo(Step.DOWNLOAD)
         timings.downloadedBytes += 10_000_000
         time += 60_000

@@ -131,6 +131,7 @@ internal class Remote(address: String, code: String, private val connect: (URL) 
                     conn.requestMethod = "POST"
                     conn.setRequestProperty("Synanc-Sync-Id", id)
                     conn.setRequestProperty("Synanc-Progress", sample.header())
+                    sample.overallPercent?.let { conn.setRequestProperty("Synanc-Overall-Percent", it.toString()) }
                     conn.doOutput = true
                     conn.setFixedLengthStreamingMode(0)
                     conn.outputStream.close()

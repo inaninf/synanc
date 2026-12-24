@@ -469,7 +469,21 @@ impl Service {
         let (Some(id), Some(report)) = (id, report) else {
             return error(StatusCode::BAD_REQUEST);
         };
-        if !versions.report(id, report) {
+        // Older servers reject unknown fields in the JSON report but ignore extra headers.
+        let overall = if let Some(header) = headers.get("synanc-overall-percent") {
+            let percent = header
+                .to_str()
+                .ok()
+                .filter(|s| s.len() <= 2 && s.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|s| s.parse::<u8>().ok());
+            if report.finished() || percent.is_none() {
+                return error(StatusCode::BAD_REQUEST);
+            }
+            percent
+        } else {
+            None
+        };
+        if !versions.report(id, report, overall) {
             return error(StatusCode::CONFLICT);
         }
         full(StatusCode::NO_CONTENT, Bytes::new(), "text/plain")

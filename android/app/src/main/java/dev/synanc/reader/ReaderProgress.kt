@@ -14,6 +14,7 @@ internal data class SyncReport(
     val total: Int = 0,
     val remainingMinutes: Long? = null,
     val percent: Int? = null,
+    val overallPercent: Int? = null,
 ) {
     fun header() = JsonObject().apply {
         addProperty("phase", phase)
@@ -34,7 +35,7 @@ internal class ReaderProgress(
     private val started: Long,
     private val now: () -> Long = SystemClock::elapsedRealtime,
     private val report: (SyncReport) -> Unit = {},
-    private val display: (String, String) -> Unit,
+    private val display: (String, Progress) -> Unit,
 ) {
     private var active: Progress? = null
     private var phaseStart = started
@@ -96,7 +97,10 @@ internal class ReaderProgress(
             minutes < 60 -> context.getString(R.string.minutes_left, minutes)
             else -> context.getString(R.string.hours_left, minutes / 60, minutes % 60)
         })
-        display(lines.joinToString("\n"), item.path)
-        report(SyncReport(item.phase.name.lowercase(), time - started, item.position, item.total, minutes, percent))
+        display(lines.joinToString("\n"), item)
+        report(SyncReport(
+            item.phase.name.lowercase(), time - started, item.position, item.total,
+            minutes, percent, item.overallPercent,
+        ))
     }
 }

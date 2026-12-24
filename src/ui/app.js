@@ -81,17 +81,16 @@ function showProgress(observation) {
     const count = byId("reader-count");
     count.hidden = terminal;
     const meter = byId("reader-meter");
-    meter.hidden = terminal || stale;
+    meter.hidden = terminal || stale || observation.overall_percent == null;
     if (!terminal) {
         count.textContent = report.position.toLocaleString() + " of " + report.total.toLocaleString();
-        meter.max = report.total;
-        // Position is the file being processed, not a count of finished files.
-        meter.value = report.position - 1 + (report.percent || 0) / 100;
     }
+    if (!meter.hidden) meter.value = observation.overall_percent;
     const details = [duration(report.elapsed_ms) + " elapsed"];
     if (terminal || stale) {
         details.push("Last update " + received.toLocaleString());
     } else {
+        if (!meter.hidden) details.unshift(observation.overall_percent + "% overall");
         if (report.percent != null) details.push(report.percent + "% of current file");
         const minutes = report.remaining_minutes;
         if (minutes != null) {

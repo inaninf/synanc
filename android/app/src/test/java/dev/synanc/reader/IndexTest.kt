@@ -77,10 +77,10 @@ class IndexTest {
         }
         assertEquals(books[1].size + books[2].size, resumed.verifiedBytes)
         assertEquals(listOf(
-            Progress(SyncPhase.PATHS, 1, 2, books[1].path),
-            Progress(SyncPhase.PATHS, 2, 2, books[2].path),
-            Progress(SyncPhase.FILES, 1, 2, books[1].path, books[1].size),
-            Progress(SyncPhase.FILES, 2, 2, books[2].path, books[2].size),
+            Progress(SyncPhase.PATHS, 1, 2, books[1].path, overallPercent = 0),
+            Progress(SyncPhase.PATHS, 2, 2, books[2].path, overallPercent = 25),
+            Progress(SyncPhase.FILES, 1, 2, books[1].path, books[1].size, 50),
+            Progress(SyncPhase.FILES, 2, 2, books[2].path, books[2].size, 75),
         ), events)
         assertEquals(before, readerFiles(root))
     }

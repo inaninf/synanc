@@ -147,27 +147,29 @@ class ServerTest {
             check(output.lineSequence().any { it.startsWith("Listening on ") })
             val remote = Remote(origin, code) { it.openConnection(Proxy.NO_PROXY) }
             remote.manifest()
-            fun waitForReport(phase: String): JsonObject {
+            fun waitForObservation(phase: String): JsonObject {
                 val record = state.resolve("versions.lock").toFile()
                 repeat(500) {
                     // Poll the same live record as the dashboard. It can be mid-rewrite.
-                    val report = runCatching {
-                        JsonParser.parseString(record.readText()).asJsonObject
-                            .getAsJsonObject("progress")?.getAsJsonObject("report")
+                    val observation = runCatching {
+                        JsonParser.parseString(record.readText()).asJsonObject.getAsJsonObject("progress")
                     }.getOrNull()
-                    if (report?.get("phase")?.asString == phase) return report
+                    if (observation?.getAsJsonObject("report")?.get("phase")?.asString == phase) return observation
                     Thread.sleep(10)
                 }
                 error("No $phase report reached the server")
             }
-            remote.report(SyncReport("files", 8190, 3, 100, 7, 35))
-            val current = waitForReport("files")
+            remote.report(SyncReport("files", 8190, 3, 100, 7, 35, 51))
+            val observation = waitForObservation("files")
+            assertEquals(51, observation["overall_percent"].asInt)
+            val current = observation.getAsJsonObject("report")
+            assertFalse(current.has("overall_percent"))
             assertEquals(7, current["remaining_minutes"].asInt)
             assertEquals(35, current["percent"].asInt)
             assertEquals(8190, current["elapsed_ms"].asLong)
             remote.cancel()
             remote.report(SyncReport("stopped", 8460))
-            assertEquals(8460, waitForReport("stopped")["elapsed_ms"].asLong)
+            assertEquals(8460, waitForObservation("stopped").getAsJsonObject("report")["elapsed_ms"].asLong)
         } finally {
             process.destroy()
             if (!process.waitFor(5, TimeUnit.SECONDS)) process.destroyForcibly().waitFor()

@@ -1,5 +1,6 @@
 package dev.synanc.reader
 
+import com.google.gson.JsonParser
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.ByteArrayOutputStream
@@ -31,7 +32,7 @@ private class StalledRequest(url: URL, val responseHeaders: Boolean) : TestConne
 
 class RemoteTest {
     @Test fun stalledReportingNeverBlocksBookTransfersOrLosesTheFinalUpdate() {
-        val received = LinkedBlockingQueue<String>()
+        val received = LinkedBlockingQueue<Pair<String, String?>>()
         val release = CountDownLatch(1)
         val id = "0123456789abcdef"
         val json = """{"version":1,"library":"${"0".repeat(32)}","files":[],"ignored":[]}"""
@@ -45,7 +46,8 @@ class RemoteTest {
                     if (url.path != "/v1/progress") return 200
                     check(requestMethod == "POST" && !instanceFollowRedirects)
                     check(getRequestProperty("Synanc-Sync-Id") == id)
-                    received.add(getRequestProperty("Synanc-Progress"))
+                    val header = getRequestProperty("Synanc-Progress")
+                    received.add(header to getRequestProperty("Synanc-Overall-Percent"))
                     if (release.count > 0) {
                         check(release.await(10, SECONDS))
                         throw IOException("lost connection")
@@ -55,11 +57,14 @@ class RemoteTest {
             }
         }
         remote.manifest()
-        val first = SyncReport("paths", 100, 1, 100)
+        val first = SyncReport("paths", 100, 1, 100, overallPercent = 0)
         val stopped = SyncReport("stopped", 30_000)
         try {
             remote.report(first)
-            assertEquals(first.header(), received.poll(5, SECONDS))
+            val legacy = """{"phase":"paths","elapsed_ms":100,"position":1,"total":100}"""
+            val (header, overall) = checkNotNull(received.poll(5, SECONDS))
+            assertEquals(JsonParser.parseString(legacy), JsonParser.parseString(header))
+            assertEquals("0", overall)
             for (i in 1..9) remote.report(SyncReport("files", i * 3000L, i, 100))
             val book = book("local name", "book".toByteArray())
             remote.blob(book).use { assertEquals("book", it.reader().readText()) }
@@ -68,7 +73,7 @@ class RemoteTest {
         } finally {
             release.countDown()
         }
-        assertEquals(stopped.header(), received.poll(5, SECONDS))
+        assertEquals(stopped.header() to null, received.poll(5, SECONDS))
     }
 
     private fun manifest(

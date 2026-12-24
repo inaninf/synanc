@@ -39,9 +39,10 @@ While the service is starting or stopped, the dashboard offers both **Start serv
 **Stop service** so you can interrupt a long startup scan.
 Closing the dashboard leaves the service alone.
 
-While the reader syncs, the dashboard shows the current step, file count, elapsed time and
-the reader's estimate for that step. Updates arrive every few seconds. If they stop for
-30 seconds, the dashboard shows when it last heard from the reader and hides the estimate.
+While the reader syncs, the dashboard shows the same overall progress as the reader, plus
+the current step, file count, elapsed time and estimated time left in that step.
+Updates arrive every few seconds. After 30 seconds without an update, the dashboard
+shows when it last heard from the reader and hides the estimate.
 Open the reader app to check the result. Older versions can still sync without reporting
 progress. The installed service keeps just the latest report in its private status file,
 without book names or paths.
@@ -198,14 +199,18 @@ another computer, login or tool during an update. Those installations do not sha
    For migration, choose the folder that already contains the Syncthing copy and pause Syncthing
    for that folder.
 4. Tap Sync. Keep synanc in the foreground during the initial verification. The app keeps the
-   screen awake. It first checks destination paths, then verifies or downloads files. Each step
-   shows its own count and, once enough work has finished, an estimate based on this run. File
-   sizes and storage delays vary, so the estimate can change.
+   screen awake. It first checks destination paths, then verifies or downloads files.
 
-Tap Cancel or leave the app to stop. Tap Sync again with the same folder to resume. The reader
-can repeat the path checks and restarts an interrupted file from the beginning. It skips files
-already verified and recorded unless the laptop copy changed or you selected **Recheck previously
-synced files**.
+The overall bar counts completed work. Each path check, file to sync and old path to move or
+clean up counts once. The total stays fixed for this run. A large book can take much longer
+than a path check, so 50% complete may still leave most of the time ahead.
+Each step shows its own count and, once enough measurements are available, a time estimate
+based on this run. For a large file, the reader also shows how much it has read or downloaded.
+
+Tap Cancel or leave the app to stop. Tap Sync again with the same folder to resume. The bar
+starts over for the remaining work. The reader can repeat path checks and restarts an
+interrupted file from the beginning. It skips files already verified and recorded unless
+the laptop copy changed or you selected **Recheck previously synced files**.
 
 For later syncs, just tap Sync. A Mac's local hostname usually survives an IP change. If you saved
 an IP, run `synanc pairing` and use Browse on the paired screen to refresh the address.

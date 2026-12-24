@@ -22,6 +22,7 @@ import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.ProgressBar
 import android.widget.Spinner
 import android.widget.TextView
 import java.net.Proxy
@@ -151,12 +152,15 @@ class MainActivity : Activity() {
         sync.isEnabled = false
     }
 
-    private fun showProgress(remote: Remote, message: String, path: String) {
+    private fun showProgress(remote: Remote, message: String, item: Progress) {
         if (isDestroyed || remote.cancelled || activeSync !== remote) return
         status.text = message
+        findViewById<ProgressBar>(R.id.meter).progress = item.overallPercent
+        findViewById<TextView>(R.id.overall).text = getString(R.string.overall, item.overallPercent)
         val file = findViewById<TextView>(R.id.current_file)
-        file.text = path
+        file.text = item.path
         if (file.visibility == View.VISIBLE) return
+        findViewById<View>(R.id.run_progress).visibility = View.VISIBLE
         file.visibility = View.VISIBLE
         file.post {
             if (activeSync === remote) file.requestRectangleOnScreen(Rect(0, 0, file.width, file.height))
@@ -215,8 +219,8 @@ class MainActivity : Activity() {
                     prefs.edit().putString("address", host)
                         .putString("lastServerVersion", manifest.serverVersion).apply()
                     val storage = selected.toPath().toRealPath()
-                    val progress = ReaderProgress(this, timings, start, report = remote::report) { message, path ->
-                        runOnUiThread { showProgress(remote, message, path) }
+                    val progress = ReaderProgress(this, timings, start, report = remote::report) { message, item ->
+                        runOnUiThread { showProgress(remote, message, item) }
                     }
                     val counts = Index(applicationContext).use { index ->
                         val destination = index.bind(storage, folderName, manifest.library, timings)
@@ -243,6 +247,7 @@ class MainActivity : Activity() {
                         sync.isEnabled = true
                         sync.setText(R.string.sync)
                         showVersions()
+                        findViewById<View>(R.id.run_progress).visibility = View.GONE
                         findViewById<TextView>(R.id.current_file).apply {
                             visibility = View.GONE
                             text = ""

@@ -112,10 +112,12 @@ def check_progress(browser, state):
         response.read()
         assert response.status == 200 and sync_id
 
-        def send(report, status, *, authenticated=True):
+        def send(report, status, *, overall=None, authenticated=True):
             fields = dict(headers) if authenticated else {}
             fields["Synanc-Sync-Id"] = sync_id
             fields["Synanc-Progress"] = json.dumps(report)
+            if overall is not None:
+                fields["Synanc-Overall-Percent"] = str(overall)
             connection.request("POST", "/v1/progress", headers=fields)
             result = connection.getresponse()
             result.read()
@@ -124,12 +126,21 @@ def check_progress(browser, state):
         running = dict(phase="files", position=341, total=5000, percent=40, elapsed_ms=71000, remaining_minutes=14)
         send(running, 401, authenticated=False)
         send(dict(running, path="private title"), 400)
+        for invalid in (100, -1, "x", "+5"):
+            send(running, 400, overall=invalid)
+        send(dict(phase="complete", elapsed_ms=71000), 400, overall=99)
         send(running, 204)
         browser.wait("!el('reader-sync').hidden && el('reader-task').textContent === 'Syncing files'")
+        assert browser.js("return el('reader-meter').hidden && el('reader-time').textContent.includes('14 min')")
+        send(running, 204, overall=53)
+        send(dict(running, elapsed_ms=71500), 409, overall=12)
+        browser.wait("!el('reader-meter').hidden")
         assert browser.js("return el('reader-time').textContent") == (
-            "1 min 11 s elapsed · 40% of current file · About 14 min left in this step"
+            "53% overall · 1 min 11 s elapsed · 40% of current file · About 14 min left in this step"
         )
-        assert browser.js("return el('reader-meter').max === 5000 && el('reader-meter').value === 340.4")
+        assert browser.js("return el('reader-meter').max === 100 && el('reader-meter').value === 53")
+        send(dict(running, phase="moves", position=1, total=12, percent=5, elapsed_ms=72000), 204, overall=98)
+        browser.wait("el('reader-task').textContent === 'Moving files' && el('reader-meter').value === 98")
         # Age the disposable status record without delaying the browser suite for a real timeout.
         record = state / "versions.lock"
         saved = json.loads(record.read_text())

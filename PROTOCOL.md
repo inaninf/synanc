@@ -103,6 +103,10 @@ of JSON. For example, a reader checking the third of 100 files could send
 - During `paths`, `files`, `moves` or `cleanup`, `position` is the current item, starting at 1.
   `total` counts the work in this step. Omit `remaining_minutes` until measurements from this
   step support an estimate. Optional `percent` describes the current file operation (0 to 100).
+- The optional **separate header** `Synanc-Overall-Percent` gives the percentage of work
+  finished across all steps as one or two decimal digits (0 to 99). Older servers can ignore
+  the header. Once supplied, include it in each active report. The server rejects decreases
+  in elapsed time or overall progress within a run. Omit the header on final reports.
 - A final report contains just `elapsed_ms` and a phase of `complete`, `stopped` or `failed`.
   The service retires the ID on receipt. Never include paths, digests or exception text.
 

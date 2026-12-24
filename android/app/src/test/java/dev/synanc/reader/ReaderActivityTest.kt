@@ -10,6 +10,7 @@ import android.os.Process
 import android.os.storage.StorageManager
 import android.view.View
 import android.widget.EditText
+import android.widget.ProgressBar
 import android.widget.TextView
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -130,12 +131,16 @@ class ReaderActivityTest {
             val activity = controller.get()
             val status = activity.findViewById<TextView>(R.id.status)
             val file = activity.findViewById<TextView>(R.id.current_file)
+            val meter = activity.findViewById<ProgressBar>(R.id.meter)
             activity.tap(R.id.sync)
             try {
                 assertTrue(requested.await(10, SECONDS))
                 shadowOf(Looper.getMainLooper()).idle()
                 assertTrue(status.text.toString().startsWith("Syncing file 1 of 1\nElapsed"))
                 assertTrue(file.isShown)
+                assertTrue(meter.isShown)
+                assertEquals(50, meter.progress)
+                assertEquals("50% overall", activity.findViewById<TextView>(R.id.overall).text)
                 assertEquals(name, file.text.toString())
                 activity.tap(R.id.sync)
             } finally {
@@ -143,8 +148,10 @@ class ReaderActivityTest {
             }
             assertEquals("Sync stopped. Tap Sync to resume.", activity.awaitResult())
             assertFalse(file.isShown)
+            assertFalse(meter.isShown)
             assertTrue(activity.complete(R.id.sync).startsWith("Downloaded 1,"))
             assertFalse(file.isShown)
+            assertFalse(meter.isShown)
             assertEquals("", file.text.toString())
             assertArrayEquals(content, storage.resolve("Books/$name").toFile().readBytes())
         }

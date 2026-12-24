@@ -26,6 +26,7 @@ pub struct Versions {
 struct Observation {
     received_at: u64,
     report: Report,
+    overall_percent: Option<u8>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -73,7 +74,7 @@ impl Report {
         valid.then_some(report)
     }
 
-    fn finished(&self) -> bool {
+    pub fn finished(&self) -> bool {
         matches!(self.phase, Phase::Complete | Phase::Stopped | Phase::Failed)
     }
 }
@@ -120,7 +121,7 @@ impl LiveVersions {
         record.as_ref()?.sync_id
     }
 
-    pub fn report(&self, sync_id: u64, report: Report) -> bool {
+    pub fn report(&self, sync_id: u64, report: Report, overall_percent: Option<u8>) -> bool {
         let Ok(mut record) = self.record.lock() else {
             return false;
         };
@@ -131,7 +132,8 @@ impl LiveVersions {
             return false;
         }
         if let Some(previous) = &current.saved.progress
-            && previous.report.elapsed_ms > report.elapsed_ms
+            && (report.elapsed_ms < previous.report.elapsed_ms
+                || (!report.finished() && overall_percent < previous.overall_percent))
         {
             return false;
         }
@@ -144,6 +146,7 @@ impl LiveVersions {
         let latest = Observation {
             received_at,
             report,
+            overall_percent,
         };
         self.save(&mut record, reader.as_deref(), active, Some(latest));
         record.is_some()
@@ -230,15 +233,18 @@ mod tests {
             percent: None,
         };
         let first = live.observe(Some("1.0")).unwrap();
-        assert!(live.report(first, update(17_000)));
-        assert!(!live.report(first, update(5000)));
+        assert!(live.report(first, update(17_000), Some(2)));
+        assert!(!live.report(first, update(5000), Some(3)));
+        assert!(!live.report(first, update(18_000), Some(1)));
+        assert!(!live.report(first, update(19_000), None));
         assert_eq!(read().unwrap().report.elapsed_ms, 17_000);
         let second = live.observe(Some("1.0")).unwrap();
         assert!(read().is_none());
-        assert!(!live.report(first, update(25_000)));
+        assert!(!live.report(first, update(25_000), Some(4)));
+        assert!(live.report(second, update(500), None));
         let done = Report::parse(br#"{"phase":"stopped","elapsed_ms":900}"#).unwrap();
-        assert!(live.report(second, done));
-        assert!(!live.report(second, update(30_000)));
+        assert!(live.report(second, done, None));
+        assert!(!live.report(second, update(30_000), None));
         assert!(matches!(read().unwrap().report.phase, Phase::Stopped));
         drop(live);
         assert!(LiveVersions::read(dir.path()).is_none());
@@ -252,6 +258,7 @@ mod tests {
             r#"{"phase":"files","elapsed_ms":100,"position":3,"total":2}"#,
             r#"{"phase":"paths","elapsed_ms":100,"position":0,"total":2}"#,
             r#"{"phase":"files","elapsed_ms":100,"position":1,"total":2,"percent":101}"#,
+            r#"{"phase":"paths","elapsed_ms":100,"position":1,"total":2,"overall_percent":20}"#,
             r#"{"phase":"complete","elapsed_ms":100,"remaining_minutes":5}"#,
             r#"{"phase":"failed","elapsed_ms":100,"path":"reader note"}"#,
             r#"{"phase":"complete","elapsed_ms":100,"elapsed_ms":200}"#,

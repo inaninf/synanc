@@ -221,6 +221,7 @@ internal data class Progress(
     val total: Int,
     val path: String,
     val size: Long = 0,
+    val overallPercent: Int,
 )
 
 internal class Destination(
@@ -247,17 +248,18 @@ private class InstallPlan(private val destination: Destination, private val path
     private val records = destination.records
     private val creations = records.plannedCreations().mapTo(HashSet(), paths.key)
 
+    fun pathsToCheck(books: List<Book>, indexed: Set<String>) =
+        books.filter { it.path !in indexed && paths.key(it.path) !in creations }
+
     fun prepare(
-        books: List<Book>,
-        indexed: Set<String>,
+        candidates: List<Book>,
         checkRunning: () -> Unit,
-        progress: (Progress) -> Unit,
+        checking: (Int, String) -> Unit,
     ) {
-        val candidates = books.filter { it.path !in indexed && paths.key(it.path) !in creations }
         val additions = mutableListOf<String>()
         for ((index, book) in candidates.withIndex()) {
             checkRunning()
-            progress(Progress(SyncPhase.PATHS, index + 1, candidates.size, book.path))
+            checking(index + 1, book.path)
             if (attributes(destination.resolveBook(book.path)) == null) {
                 additions.add(book.path)
                 creations.add(paths.key(book.path))
@@ -562,10 +564,24 @@ internal fun Destination.synchronize(
         return null
     }
 
-    val moves = mutableListOf<PendingMove>()
-    plan.prepare(manifest.files, unmatched.keys, checkRunning, progress)
+    // Each old path outside the manifest will be handled once, either by a move or by
+    // cleanup. Discovering which during verification leaves the overall total unchanged.
+    val checks = plan.pathsToCheck(manifest.files, unmatched.keys)
+    val filesToSync = manifest.files.count { verifyAll || unmatched[it.path] != it.sha256 }
+    val oldPaths = unmatched.size - manifest.files.count { it.path in unmatched }
+    val totalWork = checks.size.toLong() + filesToSync + oldPaths
+    var started = 0L
+    fun begin(phase: SyncPhase, position: Int, total: Int, path: String, size: Long = 0) {
+        // Only preceding items are complete. A read followed by a download is still one item.
+        val percent = (started * 100 / totalWork).toInt()
+        progress(Progress(phase, position, total, path, size, percent))
+        started++
+    }
+    plan.prepare(checks, checkRunning) { position, path ->
+        begin(SyncPhase.PATHS, position, checks.size, path)
+    }
     Files.deleteIfExists(partial)
-    val work = manifest.files.count { verifyAll || unmatched[it.path] != it.sha256 }
+    val moves = mutableListOf<PendingMove>()
     var position = 0
     for (book in manifest.files) {
         checkRunning()
@@ -573,7 +589,7 @@ internal fun Destination.synchronize(
         val indexMatches = indexedDigest == book.sha256
         if (!verifyAll && indexMatches) continue
         position++
-        progress(Progress(SyncPhase.FILES, position, work, book.path, book.size))
+        begin(SyncPhase.FILES, position, filesToSync, book.path, book.size)
         val target = resolveBook(book.path, createParents = true)
         val attrs = attributes(target)
         val mode = plan.authorize(book.path, indexedDigest, target, attrs)
@@ -622,7 +638,7 @@ internal fun Destination.synchronize(
     // Keep every old path in place until all downloads have succeeded.
     for ((index, move) in moves.withIndex()) {
         checkRunning()
-        progress(Progress(SyncPhase.MOVES, index + 1, moves.size, move.book.path, move.book.size))
+        begin(SyncPhase.MOVES, index + 1, moves.size, move.book.path, move.book.size)
         check(attributes(moving) == null) { "Unexpected file in staging: $moving" }
         records.pending = move
         val source = resolveBook(move.from)
@@ -640,7 +656,7 @@ internal fun Destination.synchronize(
     }
     for ((index, path) in unmatched.keys.withIndex()) {
         checkRunning()
-        progress(Progress(SyncPhase.CLEANUP, index + 1, unmatched.size, path))
+        begin(SyncPhase.CLEANUP, index + 1, unmatched.size, path)
         val name = key(path)
         if (name !in paths.ignored && deleteRetiredCopy(path, newSpelling = paths.files[name])) {
             counts.removed++

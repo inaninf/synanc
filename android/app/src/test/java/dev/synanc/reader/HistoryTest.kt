@@ -172,7 +172,12 @@ private class Reader(private val root: Path, private val laptop: Laptop? = null)
         val completed = fetched.size
         val destination = Destination(root, stage, records)
         val manifest = laptop?.scan(desired) ?: desired
-        val counts = destination.synchronize(manifest, batch.recheck, ::fetch, {}, {})
+        val progress = mutableListOf<Progress>()
+        val counts = destination.synchronize(manifest, batch.recheck, ::fetch, {}, progress::add)
+        // Compare the advance plan against the work actually observed, including after a retry.
+        for ((index, item) in progress.withIndex()) {
+            assertEquals(index * 100 / progress.size, item.overallPercent)
+        }
         assertEquals(expected, fetched.sorted())
         assertEquals(fetched.size, completed + counts.downloaded)
         assertEquals(reader, readerFiles(root))
@@ -181,7 +186,9 @@ private class Reader(private val root: Path, private val laptop: Laptop? = null)
         assertTrue(records.plannedCreations().isEmpty())
 
         val again = laptop?.scan(desired) ?: desired
-        val unchanged = destination.synchronize(again, false, { error("Repeated download: $it") }, {}, {})
+        val unchanged = destination.synchronize(again, false, { error("Repeated download: $it") }, {}, {
+            error("Unexpected work on an unchanged reader: $it")
+        })
         assertEquals(Counts(), unchanged)
         assertEquals(reader, readerFiles(root))
         return counts.copy(downloaded = fetched.size)
@@ -197,6 +204,7 @@ private class Reader(private val root: Path, private val laptop: Laptop? = null)
         val interim = reader.toMutableMap()
         val first = Destination(root, stage, records)
         var requested = false
+        var percent = 0
         val failure = assertThrows(IOException::class.java) {
             first.synchronize(attempt, batch.recheck, { item ->
                 if (item == withdrawn) {
@@ -206,7 +214,10 @@ private class Reader(private val root: Path, private val laptop: Laptop? = null)
                 }
                 interim[item.path] = batch.source.getValue(item.path)
                 fetch(item)
-            }, {}, {})
+            }, {}, { item ->
+                assertTrue(item.overallPercent in percent..99)
+                percent = item.overallPercent
+            })
         }
         assertTrue(requested)
         if (laptop != null) assertTrue(failure.message.orEmpty().contains("HTTP 409"))
