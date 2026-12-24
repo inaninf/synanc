@@ -90,6 +90,37 @@ class SpellingTest {
         card.sync("book", "new")
     }
 
+    @Test fun anInterruptedReleaseCannotLeaveAnOlderAliasOwningANewFile() {
+        for (next in listOf("Book", "Book/chapter")) for (restore in listOf(false, true)) {
+            onCard { card ->
+                card.sync("Book", "story")
+                card.openIndex { bound ->
+                    bound.records.record(book("book", "earlier".toByteArray()))
+                    Files.delete(bound.root.resolve("Book"))
+                    val stopped = stopAtCommit(bound.records, after = true)
+                    val destination = Destination(bound.root, bound.stage, stopped)
+                    val change = Manifest("library", listOf(book(next, "new".toByteArray())), emptySet())
+                    val failure = assertThrows(IOException::class.java) {
+                        destination.synchronize(change, false, { error("unexpected download") }, {}, {})
+                    }
+                    assertEquals("after commit", failure.message)
+                }
+                val note = Files.write(card.resolve("Books/Book"), "mine".toByteArray(), CREATE_NEW)
+                if (restore) {
+                    assertThrows(IllegalStateException::class.java) { card.sync("Book", "story") }
+                    assertEquals("mine", note.readText())
+                }
+                card.openIndex { bound ->
+                    val empty = Manifest("library", emptyList(), emptySet())
+                    val counts = bound.synchronize(empty, false, { error("unexpected download") }, {}, {})
+                    assertEquals(Counts(), counts)
+                    assertEquals("mine", note.readText())
+                    assertTrue(bound.records.entries().isEmpty())
+                }
+            }
+        }
+    }
+
     @Test fun aStagedRemovalFromAnOlderIndexCanLeaveAnotherSpellingBehind() = onCard { card ->
         card.sync("Book", "old")
         card.openIndex { destination ->

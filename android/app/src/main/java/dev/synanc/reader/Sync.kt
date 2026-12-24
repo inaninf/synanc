@@ -37,8 +37,7 @@ internal interface Records {
     var pending: PendingChange?
     // Commit related index writes together. Keep filesystem work outside this transaction.
     fun transaction(update: () -> Unit)
-    // These names were vacant when planned. Keep them through failed batches.
-    // Only an entry in the book index establishes ownership.
+    // Protect these names through failed batches. Only a book index entry establishes ownership.
     fun plannedCreations(): Set<PlannedCreation>
     fun planCreations(paths: Collection<String>)
     fun clearCreations()
@@ -288,10 +287,14 @@ private class InstallPlan(private val destination: Destination, private val path
 
     fun reserveVacatedName(path: String) = reserve(path)
 
-    // A missing book has no staged copy or journal to protect this transition.
-    fun releaseMissing(path: String) = records.transaction {
-        reserve(path)
-        records.forget(path)
+    fun releaseMissing(path: String) = releaseMissing(listOf(path))
+
+    // A missing book has no journal. A surviving alias could claim a new file on retry.
+    fun releaseMissing(names: Collection<String>) = records.transaction {
+        for (path in names) {
+            reserve(path)
+            records.forget(path)
+        }
     }
 
     fun authorize(path: String, indexedDigest: String?, target: Path, attrs: BasicFileAttributes?): InstallMode {
@@ -495,28 +498,24 @@ private fun Destination.reconcileSpellings(
     for ((key, spellings) in indexed.keys.groupBy(paths.key)) {
         val requested = paths.files[key]
         if (spellings.size == 1 && (requested == null || requested == spellings.single())) continue
-        if (key in paths.directories || paths.fileAbove(key) != null) continue
         checkRunning()
 
         // A folded key can cover several physical files. Prefer the requested
         // spelling for its file and keep one name for each other file.
         val names = mutableMapOf<String, Path>()
-        if (requested != null) {
-            val target = resolveBook(requested)
-            names[requested] = target
-            if (requested in indexed && attributes(target) == null) {
-                plan.releaseMissing(requested)
-                indexed.remove(requested)
-            }
-        }
+        val missing = mutableListOf<String>()
+        if (requested != null) names[requested] = resolveBook(requested)
         for (path in spellings) {
-            if (path == requested) continue
-            val old = resolveBook(path)
-            if (attributes(old) == null) {
-                plan.releaseMissing(path)
-                indexed.remove(path)
+            if (layoutChanged(path, key, paths)) {
+                missing.add(path)
                 continue
             }
+            val old = names[path] ?: resolveBook(path)
+            if (attributes(old) == null) {
+                missing.add(path)
+                continue
+            }
+            if (path == requested) continue
             val match = names.entries.firstOrNull { sameRegularFile(old, it.value) }
             if (match == null) {
                 names[path] = old
@@ -525,6 +524,10 @@ private fun Destination.reconcileSpellings(
                 indexed.remove(path)
                 indexed[match.key] = ""
             }
+        }
+        if (missing.isNotEmpty()) {
+            plan.releaseMissing(missing)
+            for (path in missing) indexed.remove(path)
         }
     }
 }
