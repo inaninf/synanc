@@ -189,7 +189,10 @@ class SyncTest {
                 "new".byteInputStream()
             }, { if (cancelled) throw InterruptedIOException() }, { progress.add(it) })
         }
-        assertEquals(listOf(Progress(2, added.path)), progress)
+        assertEquals(listOf(
+            Progress(SyncPhase.PATHS, 1, 1, added.path),
+            Progress(SyncPhase.FILES, 1, 1, added.path, added.size),
+        ), progress)
         assertFalse(Files.exists(stage.resolve("partial")))
         assertFalse(Files.exists(root.resolve(added.path)))
         assertEquals("old", root.resolve(removed.path).toFile().readText())
@@ -518,7 +521,7 @@ class SyncTest {
                 if (first.path in records.entries()) throw InterruptedIOException()
             }, { progress.add(it) })
         }
-        assertEquals(Progress(1, first.path, totalMoves = 2), progress.last())
+        assertEquals(Progress(SyncPhase.MOVES, 1, 2, first.path, first.size), progress.last())
         assertEquals("copy", root.resolve(first.path).toFile().readText())
         assertFalse(Files.exists(root.resolve(second.path)))
         assertEquals(2, original.count { Files.exists(root.resolve(it)) })

@@ -9,6 +9,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.nio.file.Files
 
 internal fun stopAfterIntent(index: Records) = object : Records by index {
@@ -35,6 +36,54 @@ internal fun stopAtCommit(index: Records, after: Boolean) = object : Records by 
 class IndexTest {
     @get:Rule val temp = TemporaryFolder()
     private val volume get() = temp.root.toPath().toRealPath()
+
+    @Test fun interruptedFirstAdoptionResumesFromCommittedFilesAfterReopeningSQLite() {
+        val files = linkedMapOf(
+            "Shelf/a.epub" to "first",
+            "Shelf/b.epub" to "x".repeat(256 * 1024),
+            "Shelf/c.epub" to "last",
+        )
+        val books = files.map { (path, text) -> book(path, text.toByteArray()) }
+        val manifest = Manifest("original", books, emptySet())
+        val before = files + ("Shelf/a.sdr/notes" to "reader only")
+        val root = volume.resolve("Books")
+        for ((path, text) in before) {
+            val target = root.resolve(path)
+            Files.createDirectories(target.parent)
+            target.toFile().writeText(text)
+        }
+        val context = RuntimeEnvironment.getApplication()
+        val first = books.first()
+        val interrupted = SyncTimings()
+        Index(context).use { index ->
+            val destination = index.bind(volume, "Books", manifest.library, interrupted)
+            assertThrows(InterruptedIOException::class.java) {
+                destination.synchronize(manifest, false, { error("Unexpected download") }, {
+                    if (interrupted.verifiedBytes > first.size) throw InterruptedIOException()
+                }, {})
+            }
+        }
+        assertTrue(interrupted.verifiedBytes in (first.size + 1) until (first.size + books[1].size))
+        assertEquals(before, readerFiles(root))
+
+        val resumed = SyncTimings()
+        val events = mutableListOf<Progress>()
+        Index(context).use { index ->
+            val destination = index.bind(volume, "Books", manifest.library, resumed)
+            assertEquals(mapOf(first.path to first.sha256), destination.records.entries())
+            val counts = destination.synchronize(manifest, false, { error("Unexpected download") }, {}, events::add)
+            assertEquals(Counts(adopted = 2), counts)
+            assertEquals(books.associate { it.path to it.sha256 }, destination.records.entries())
+        }
+        assertEquals(books[1].size + books[2].size, resumed.verifiedBytes)
+        assertEquals(listOf(
+            Progress(SyncPhase.PATHS, 1, 2, books[1].path),
+            Progress(SyncPhase.PATHS, 2, 2, books[2].path),
+            Progress(SyncPhase.FILES, 1, 2, books[1].path, books[1].size),
+            Progress(SyncPhase.FILES, 2, 2, books[2].path, books[2].size),
+        ), events)
+        assertEquals(before, readerFiles(root))
+    }
 
     @Test fun timedSyncCommitsToTheSameIndexAsAnOrdinarySync() {
         val file = book("one", "original".toByteArray())

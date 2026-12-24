@@ -85,6 +85,16 @@
             android:textSize="16sp" />
 
         <TextView
+            android:id="@+id/current_file"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:ellipsize="middle"
+            android:singleLine="true"
+            android:textColor="#444444"
+            android:textSize="14sp"
+            android:visibility="gone" />
+
+        <TextView
             android:id="@+id/versions"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

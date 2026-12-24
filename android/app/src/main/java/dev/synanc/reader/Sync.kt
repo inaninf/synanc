@@ -212,7 +212,16 @@ private fun verifyContents(
     return total == book.size && hex(digest.digest()) == book.sha256
 }
 
-internal data class Progress(val position: Int, val path: String, val totalMoves: Int = 0)
+internal enum class SyncPhase { PATHS, FILES, MOVES, CLEANUP }
+
+// Position is the current item in this pass. Cached files that need no work do not count.
+internal data class Progress(
+    val phase: SyncPhase,
+    val position: Int,
+    val total: Int,
+    val path: String,
+    val size: Long = 0,
+)
 
 internal class Destination(
     val root: Path,
@@ -238,16 +247,20 @@ private class InstallPlan(private val destination: Destination, private val path
     private val records = destination.records
     private val creations = records.plannedCreations().mapTo(HashSet(), paths.key)
 
-    fun prepare(books: List<Book>, indexed: Set<String>, checkRunning: () -> Unit) {
+    fun prepare(
+        books: List<Book>,
+        indexed: Set<String>,
+        checkRunning: () -> Unit,
+        progress: (Progress) -> Unit,
+    ) {
+        val candidates = books.filter { it.path !in indexed && paths.key(it.path) !in creations }
         val additions = mutableListOf<String>()
-        for (book in books) {
-            if (book.path in indexed) continue
+        for ((index, book) in candidates.withIndex()) {
             checkRunning()
-            val name = paths.key(book.path)
-            if (name in creations) continue
+            progress(Progress(SyncPhase.PATHS, index + 1, candidates.size, book.path))
             if (attributes(destination.resolveBook(book.path)) == null) {
                 additions.add(book.path)
-                creations.add(name)
+                creations.add(paths.key(book.path))
             }
         }
         if (additions.isNotEmpty()) records.planCreations(additions)
@@ -550,14 +563,17 @@ internal fun Destination.synchronize(
     }
 
     val moves = mutableListOf<PendingMove>()
-    plan.prepare(manifest.files, unmatched.keys, checkRunning)
+    plan.prepare(manifest.files, unmatched.keys, checkRunning, progress)
     Files.deleteIfExists(partial)
-    for ((index, book) in manifest.files.withIndex()) {
+    val work = manifest.files.count { verifyAll || unmatched[it.path] != it.sha256 }
+    var position = 0
+    for (book in manifest.files) {
         checkRunning()
         val indexedDigest = unmatched.remove(book.path)
         val indexMatches = indexedDigest == book.sha256
         if (!verifyAll && indexMatches) continue
-        progress(Progress(index + 1, book.path))
+        position++
+        progress(Progress(SyncPhase.FILES, position, work, book.path, book.size))
         val target = resolveBook(book.path, createParents = true)
         val attrs = attributes(target)
         val mode = plan.authorize(book.path, indexedDigest, target, attrs)
@@ -606,7 +622,7 @@ internal fun Destination.synchronize(
     // Keep every old path in place until all downloads have succeeded.
     for ((index, move) in moves.withIndex()) {
         checkRunning()
-        progress(Progress(index + 1, move.book.path, moves.size))
+        progress(Progress(SyncPhase.MOVES, index + 1, moves.size, move.book.path, move.book.size))
         check(attributes(moving) == null) { "Unexpected file in staging: $moving" }
         records.pending = move
         val source = resolveBook(move.from)
@@ -622,8 +638,9 @@ internal fun Destination.synchronize(
         unmatched.remove(move.from)
         counts.moved++
     }
-    for (path in unmatched.keys) {
+    for ((index, path) in unmatched.keys.withIndex()) {
         checkRunning()
+        progress(Progress(SyncPhase.CLEANUP, index + 1, unmatched.size, path))
         val name = key(path)
         if (name !in paths.ignored && deleteRetiredCopy(path, newSpelling = paths.files[name])) {
             counts.removed++

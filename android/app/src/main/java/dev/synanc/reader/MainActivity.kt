@@ -3,6 +3,7 @@ package dev.synanc.reader
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.graphics.Rect
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -150,6 +151,18 @@ class MainActivity : Activity() {
         sync.isEnabled = false
     }
 
+    private fun showProgress(remote: Remote, message: String, path: String) {
+        if (isDestroyed || remote.cancelled || activeSync !== remote) return
+        status.text = message
+        val file = findViewById<TextView>(R.id.current_file)
+        file.text = path
+        if (file.visibility == View.VISIBLE) return
+        file.visibility = View.VISIBLE
+        file.post {
+            if (activeSync === remote) file.requestRectangleOnScreen(Rect(0, 0, file.width, file.height))
+        }
+    }
+
     private fun setEditingEnabled(enabled: Boolean) {
         laptop.setEditingEnabled(enabled)
         for (field in listOf(volume, folder, verify, showTimings)) field.isEnabled = enabled
@@ -185,7 +198,8 @@ class MainActivity : Activity() {
             val code = requireNotNull(prefs.getString("pairing", null))
             val remote = Remote(host, code) { network.openConnection(it, Proxy.NO_PROXY) }
             val verifyAll = verify.isChecked
-            val timings = if (showTimings.isChecked) SyncTimings() else null
+            val includeTimings = showTimings.isChecked
+            val timings = SyncTimings()
             prefs.edit().putString("folder", folderName)
                 .putString("volume", selected.toString()).apply()
             activeSync = remote
@@ -201,21 +215,15 @@ class MainActivity : Activity() {
                     prefs.edit().putString("address", host)
                         .putString("lastServerVersion", manifest.serverVersion).apply()
                     val storage = selected.toPath().toRealPath()
-                    var lastUpdate = 0L
+                    val progress = ReaderProgress(this, timings, start) { message, path ->
+                        runOnUiThread { showProgress(remote, message, path) }
+                    }
                     val counts = Index(applicationContext).use { index ->
                         val destination = index.bind(storage, folderName, manifest.library, timings)
-                        destination.synchronize(manifest, verifyAll, remote::blob, remote::checkRunning) { progress ->
-                            val now = SystemClock.elapsedRealtime()
-                            if (now - lastUpdate >= 1000) {
-                                lastUpdate = now
-                                val message = if (progress.totalMoves > 0) {
-                                    getString(R.string.moving, progress.position, progress.totalMoves, progress.path)
-                                } else {
-                                    getString(R.string.progress, progress.position, manifest.files.size, progress.path)
-                                }
-                                runOnUiThread { status.text = message }
-                            }
-                        }
+                        destination.synchronize(manifest, verifyAll, remote::blob, {
+                            remote.checkRunning()
+                            progress.refresh()
+                        }, progress::begin)
                     }
                     val seconds = (SystemClock.elapsedRealtime() - start) / 1000.0
                     getString(R.string.result, counts.downloaded, counts.adopted, counts.moved,
@@ -232,7 +240,11 @@ class MainActivity : Activity() {
                         sync.isEnabled = true
                         sync.setText(R.string.sync)
                         showVersions()
-                        status.text = if (timings == null) result else "$result\n\n${formatTimings(timings)}"
+                        findViewById<TextView>(R.id.current_file).apply {
+                            visibility = View.GONE
+                            text = ""
+                        }
+                        status.text = if (includeTimings) "$result\n\n${formatTimings(timings)}" else result
                     }
                 }
             }

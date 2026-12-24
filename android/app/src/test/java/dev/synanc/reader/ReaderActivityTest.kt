@@ -33,6 +33,8 @@ import java.net.Proxy
 import java.net.URL
 import java.net.URLConnection
 import java.nio.file.Path
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit.SECONDS
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], shadows = [ReaderActivityTest.LaptopNetwork::class])
@@ -88,6 +90,10 @@ class ReaderActivityTest {
 
     private fun MainActivity.complete(id: Int): String {
         tap(id)
+        return awaitResult()
+    }
+
+    private fun MainActivity.awaitResult(): String {
         // The real worker posts the result and re-enables the address field on the UI thread.
         val address = findViewById<EditText>(R.id.address)
         val status = findViewById<TextView>(R.id.status)
@@ -97,6 +103,51 @@ class ReaderActivityTest {
             Thread.sleep(10)
         }
         error("Reader did not finish: ${status.text}")
+    }
+
+    @Test fun progressShowsPendingFilesAndClearsWhenCancelledOrFinished() {
+        val content = "new edition".toByteArray()
+        val name = "Fiction/A long series of nested folders/Volume 5/The next book.epub"
+        val item = book(name, content)
+        val requested = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        laptop.response = { url ->
+            if (url.path == "/v1/manifest") {
+                ManifestResponse(url, """{"version":1,"library":"$library","ignored":[],"files":[
+                    {"path":"$name","sha256":"${item.sha256}","size":${item.size}}]}""")
+            } else {
+                check(url.path == "/v1/blobs/${item.sha256}")
+                requested.countDown()
+                check(release.await(10, SECONDS))
+                object : TestConnection(url) {
+                    override fun getResponseCode() = 200
+                    override fun getInputStream() = content.inputStream()
+                }
+            }
+        }
+
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
+            val activity = controller.get()
+            val status = activity.findViewById<TextView>(R.id.status)
+            val file = activity.findViewById<TextView>(R.id.current_file)
+            activity.tap(R.id.sync)
+            try {
+                assertTrue(requested.await(10, SECONDS))
+                shadowOf(Looper.getMainLooper()).idle()
+                assertTrue(status.text.toString().startsWith("Syncing file 1 of 1\nElapsed"))
+                assertTrue(file.isShown)
+                assertEquals(name, file.text.toString())
+                activity.tap(R.id.sync)
+            } finally {
+                release.countDown()
+            }
+            assertEquals("Sync stopped. Tap Sync to resume.", activity.awaitResult())
+            assertFalse(file.isShown)
+            assertTrue(activity.complete(R.id.sync).startsWith("Downloaded 1,"))
+            assertFalse(file.isShown)
+            assertEquals("", file.text.toString())
+            assertArrayEquals(content, storage.resolve("Books/$name").toFile().readBytes())
+        }
     }
 
     @Test fun onlyCompatibleManifestsCanReplaceAnExistingPairing() {

@@ -445,7 +445,7 @@ class RecoveryTest {
                     card.open().synchronize(manifest(wanted, setOf("ignored")), true,
                         { error("Unexpected download: $it") },
                         { if (verifying && ++checks == 2) throw InterruptedIOException() },
-                        { verifying = true })
+                        { verifying = it.phase == SyncPhase.FILES })
                 }
                 assertEquals(before, readerFiles(card.root))
                 card.retry(wanted, emptyList())

@@ -191,7 +191,14 @@ another computer, login or tool during an update. Those installations do not sha
    For migration, choose the folder that already contains the Syncthing copy and pause Syncthing
    for that folder.
 4. Tap Sync. Keep synanc in the foreground during the initial verification. The app keeps the
-   screen awake. Leaving the app requests cancellation. Tap Sync again to resume from completed files.
+   screen awake. It first checks destination paths, then verifies or downloads files. Each step
+   shows its own count and, once enough work has finished, an estimate based on this run. File
+   sizes and storage delays vary, so the estimate can change.
+
+Tap Cancel or leave the app to stop. Tap Sync again with the same folder to resume. The reader
+can repeat the path checks and restarts an interrupted file from the beginning. It skips files
+already verified and recorded unless the laptop copy changed or you selected **Recheck previously
+synced files**.
 
 For later syncs, just tap Sync. A Mac's local hostname usually survives an IP change. If you saved
 an IP, run `synanc pairing` and use Browse on the paired screen to refresh the address.
