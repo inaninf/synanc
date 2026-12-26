@@ -43,6 +43,7 @@ async function api(action, options = {}, credential = key) {
         headers: { Authorization: "Bearer " + credential, "Content-Type": "application/json" },
         credentials: "omit",
         redirect: "error",
+        signal: action === "status" ? AbortSignal.timeout(8000) : undefined,
         ...options
     }).catch(() => {
         if (pinned) {
@@ -454,6 +455,7 @@ window.addEventListener("pagehide", () => {
         api("cancel", { body: JSON.stringify(pairingId), keepalive: true }).catch(() => {});
     }
 });
+
 async function rememberBrowser() {
     const input = byId("browser-code");
     const code = input.value.trim();

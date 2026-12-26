@@ -49,8 +49,8 @@
     <main class="wrap">
         <section id="authorize" aria-labelledby="access-title" hidden>
             <h1 id="access-title">Remember this browser</h1>
-            <p>Run <code>synanc ui --pin --no-open</code> in Terminal on this laptop.
-                Check the dashboard address and certificate before pasting your one-time code.</p>
+            <p>Check the dashboard address and certificate against the ones in Terminal.
+                Paste the one-time code from <code>synanc ui --pin</code>.</p>
             <label for="browser-code">Browser code</label>
             <div class="row">
                 <input type="password" id="browser-code" autocomplete="off" spellcheck="false"
@@ -59,6 +59,7 @@
             </div>
             <p id="access-note" class="hint">This profile will control synanc until you revoke access.
                 Connecting replaces any previously authorized profile.</p>
+            <p class="hint">Need a new code? Run <code>synanc ui --pin --no-open</code> on this laptop.</p>
             <p id="access-error" class="warning" role="alert" hidden></p>
         </section>
         <div id="overview" class="row title">

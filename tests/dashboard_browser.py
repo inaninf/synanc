@@ -4,6 +4,7 @@ import base64
 import fcntl
 from hashlib import sha256
 from http.client import HTTPSConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import resource
@@ -11,6 +12,7 @@ import shutil
 import socket
 import ssl
 import subprocess
+import threading
 import time
 
 
@@ -35,8 +37,8 @@ class Firefox:
     """Use Firefox's built-in Marionette protocol within the isolated network."""
 
     def __init__(self):
-        Path("profile").mkdir()
-        subprocess.Popen([
+        Path("profile").mkdir(exist_ok=True)
+        self.process = subprocess.Popen([
             shutil.which("firefox-esr") or "firefox", "--headless", "--no-remote",
             "--profile", "/work/profile", "--marionette", "about:blank",
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -56,13 +58,20 @@ class Firefox:
 
     def command(self, action, **arguments):
         self.sequence += 1
-        data = json.dumps([0, self.sequence, "WebDriver:" + action, arguments]).encode()
+        name = action if ":" in action else "WebDriver:" + action
+        data = json.dumps([0, self.sequence, name, arguments]).encode()
         self.socket.sendall(str(len(data)).encode() + b":" + data)
         _, sequence, error, result = self.receive()
         assert sequence == self.sequence
         if error:
             raise AssertionError(f"{action} failed: {error['error']}")
         return result
+
+    def quit(self):
+        self.command("Marionette:Quit", flags=["eForceQuit"])
+        self.process.wait(timeout=10)
+        self.input.close()
+        self.socket.close()
 
     def js(self, script):
         script = "const el = id => document.getElementById(id);\n" + script
@@ -74,6 +83,38 @@ class Firefox:
     def click(self, button):
         self.wait(f"el('{button}').getClientRects().length && !el('{button}').disabled")
         self.js(f"el('{button}').click()")
+
+    def trust_dashboard(self, url, fingerprint):
+        host, port = url.removeprefix("https://").rstrip("/").split(":")
+        assert host == "127.0.0.1"
+        cert = ssl.get_server_certificate((host, int(port)))
+        assert sha256(ssl.PEM_cert_to_DER_cert(cert)).digest().hex(":").upper() == fingerprint
+        try:
+            self.command("Navigate", url=url)
+        except AssertionError as error:
+            assert "insecure certificate" in str(error)
+        else:
+            raise AssertionError("Firefox unexpectedly trusted a new dashboard")
+        # Use Firefox's normal per-site exception in the disposable profile.
+        # Never disable certificate validation for the browser session.
+        panel = "document.querySelector('net-error-card')?.shadowRoot || document"
+        self.js(f"const panel = {panel}; (panel.getElementById('advanced-button') || el('advancedButton')).click()")
+        button = f"({panel}).getElementById('exception-button') || el('exceptionDialogButton')"
+        self.wait(f"Boolean({button})")
+        time.sleep(1.2)  # Firefox briefly disables this button after opening Advanced.
+        x, y = self.js(f"""
+            const button = {button};
+            button.scrollIntoView({{block: "center"}});
+            const r = button.getBoundingClientRect();
+            return [Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2)];
+        """)
+        self.command("PerformActions", actions=[{
+            "type": "pointer", "id": "mouse", "parameters": {"pointerType": "mouse"}, "actions": [
+                {"type": "pointerMove", "x": x, "y": y},
+                {"type": "pointerDown", "button": 0}, {"type": "pointerUp", "button": 0},
+            ],
+        }])
+        self.wait("el('authorize') && !el('authorize').hidden")
 
 
 def reader_connection():
@@ -272,7 +313,126 @@ def check():
         assert browser.js(f"return document.querySelector('.legend [data-format={name}] b').textContent") == str(count)
         width = browser.js(f"return document.querySelector('.distribution [data-format={name}]').style.width")
         assert width == f"{10 * count}%"
-    print("Firefox dashboard checks passed")
+    print("Firefox dashboard checks passed", flush=True)
+    server.terminate()
+    server.wait(timeout=5)
+    check_pinned(browser, state)
+
+
+def check_pinned(browser, state):
+    def launch():
+        return subprocess.Popen([state / "server", "run-dashboard", state])
+
+    def issue():
+        return subprocess.Popen(["/synanc", "ui", "--pin", "--no-open"], text=True, stdout=subprocess.PIPE)
+
+    def connect(setup):
+        link, _, code = setup
+        browser.wait("el('authorize') && !el('authorize').hidden")
+        browser.js(f"el('browser-code').value = {json.dumps(code)}")
+        browser.click("remember")
+        browser.wait("el('state')?.textContent === 'Not ready'")
+        assert browser.js("return location.href") == link
+        browser.wait("navigator.serviceWorker.ready.then(registration => !!registration.active)")
+
+    def details(process):
+        output, _ = process.communicate(timeout=12)
+        assert process.returncode == 0
+        lines = output.splitlines()
+        code = next(line.split(": ")[1] for line in lines if line.startswith("One-time browser code"))
+        assert code not in lines[0] and "#" not in lines[0] and "?" not in lines[0]
+        return lines[0], lines[1].split(": ")[1], code
+
+    onboarding = issue()
+    wait_for(lambda: (state / "dashboard.json").exists(), "HTTPS dashboard identity")
+    ui = launch()
+    setup = details(onboarding)
+    url, fingerprint, _ = setup
+    browser.trust_dashboard(url, fingerprint)
+    browser.js("el('browser-code').value = 'x'.repeat(43)")
+    browser.click("remember")
+    browser.wait("!el('access-error').hidden")
+    connect(setup)
+    browser.quit()
+    browser = Firefox()
+    browser.command("Navigate", url=url)
+    browser.wait("el('state').textContent === 'Not ready'")
+    print("Firefox remembered dashboard access", flush=True)
+
+    # Drop the reply to a real Start request. Restoring contact must not repeat it.
+    manager = Path("bin/systemctl")
+    with manager.open("a") as out:
+        out.write('if [ "$*" = "--user start synanc.service" ]; then sleep 3; fi\n')
+    commands = Path("commands")
+    before = commands.read_text()
+    browser.click("start")
+    wait_for(lambda: commands.read_text() != before, "start command")
+    ui.kill()
+    ui.wait(timeout=5)
+    browser.wait("!el('connection').hidden && el('start').disabled")
+    assert commands.read_text() == before + "--user start synanc.service\n"
+    check_other_listener(url, browser)
+    subprocess.run(["/synanc", "install"], check=True)
+    after = commands.read_text()
+    ui = launch()
+    browser.wait("el('connection').hidden && !el('start').disabled")
+    assert commands.read_text() == after
+    assert browser.js("return location.href") == url
+    print("Pinned dashboard reconnected after an update without replaying Start", flush=True)
+
+    browser.quit()
+    ui.terminate()
+    ui.wait(timeout=5)
+    browser = Firefox()
+    browser.command("Navigate", url=url)
+    browser.wait("document.title.includes('Waiting')")
+    first = browser.js("return performance.timeOrigin")
+    browser.wait(f"performance.timeOrigin !== {first} && document.title.includes('Waiting')")
+    ui = launch()
+    browser.wait("el('state')?.textContent === 'Not ready'")
+    browser.js("localStorage.clear()")
+    browser.wait("el('authorize') && !el('authorize').hidden && el('dashboard').hidden")
+    connect(details(issue()))
+    subprocess.run(["/synanc", "ui", "--revoke"], check=True)
+    browser.wait("el('authorize') && !el('authorize').hidden && el('dashboard').hidden")
+    assert browser.js("return localStorage.length") == 0
+    connect(details(issue()))
+    browser.quit()
+    ui.terminate()
+    ui.wait(timeout=5)
+    print("Browser-first restart, clearing site data and revocation passed", flush=True)
+
+
+def check_other_listener(url, browser):
+    requests = []
+
+    class Other(BaseHTTPRequestHandler):
+        def do_POST(self):
+            requests.append(self.path)
+            self.send_error(403)
+
+    port = int(url.rstrip("/").rsplit(":", 1)[1])
+    subprocess.run([
+        "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=other",
+        "-addext", "subjectAltName=IP:127.0.0.1", "-keyout", "other.key", "-out", "other.crt",
+    ], check=True, stderr=subprocess.DEVNULL)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain("other.crt", "other.key")
+    contacts = []
+    context.set_servername_callback(lambda *_: contacts.append(1))
+    with ThreadingHTTPServer(("127.0.0.1", port), Other) as listener:
+        listener.socket = context.wrap_socket(listener.socket, server_side=True)
+        thread = threading.Thread(target=listener.serve_forever, daemon=True)
+        thread.start()
+        try:
+            wait_for(lambda: contacts, "Firefox reconnect attempt")
+            assert browser.js("return !el('connection').hidden")
+            result = subprocess.run(["/synanc", "ui", "--no-open"], capture_output=True)
+            assert result.returncode != 0 and not result.stdout
+        finally:
+            listener.shutdown()
+            thread.join()
+    assert not requests, "unexpected HTTP request to the wrong certificate"
 
 
 if __name__ == "__main__":
@@ -289,4 +449,4 @@ if __name__ == "__main__":
         "--clearenv", "--setenv", "HOME", "/work", "--setenv", "LANG", "C.UTF-8",
         "--setenv", "PATH", "/work/bin:/usr/bin:/bin", "--setenv", "XDG_RUNTIME_DIR", "/work/run",
         "/usr/bin/python3", "-c", "import dashboard_browser; dashboard_browser.check()",
-    ], check=True, timeout=120)
+    ], check=True, timeout=210)
