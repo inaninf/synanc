@@ -322,6 +322,14 @@ impl Dashboard {
                 "/worker.js" if matches!(self.access, Access::Pinned(_)) => {
                     ("text/javascript", include_str!("ui/worker.js"))
                 }
+                // The first pinned dashboard loaded these separately. If an
+                // update lands after its HTML, fetch the complete new page.
+                "/app.js" if matches!(self.access, Access::Pinned(_)) => {
+                    ("text/javascript", "location.reload();")
+                }
+                "/style.css" if matches!(self.access, Access::Pinned(_)) => {
+                    ("text/css", include_str!("ui/style.css"))
+                }
                 "/books.svg" => ("image/svg+xml", include_str!("ui/books.svg")),
                 "/favicon.svg" => ("image/svg+xml", include_str!("ui/favicon.svg")),
                 _ => return error(StatusCode::NOT_FOUND),

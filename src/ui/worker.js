@@ -1,3 +1,7 @@
+// A pinned tab may never close. The worker only handles future navigations,
+// so it can take over without reloading the tab or interrupting an edit.
+self.addEventListener("install", event => event.waitUntil(self.skipWaiting()));
+
 // An update can stop the server after it sends the headers. Wait for the
 // whole document before handing it to Firefox, including the reconnect code.
 async function loadPage(request) {

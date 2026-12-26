@@ -421,6 +421,22 @@ def check_pinned(browser, state):
     assert browser.js("return location.href") == url
     print("Pinned dashboard reconnected after an update without replaying Start", flush=True)
 
+    ui.terminate()
+    ui.wait(timeout=5)
+    load_previous_document(browser, state, url)
+    ui = launch()
+    browser.wait("fetch('/style.css').then(r => r.ok, () => false)")
+    # Finish loading the old document's script from the updated job.
+    browser.js("""
+        const script = document.createElement('script');
+        script.src = '/app.js';
+        document.head.append(script);
+    """)
+    browser.wait("el('state')?.textContent === 'Not ready'")
+    browser.wait("navigator.serviceWorker.controller?.scriptURL.endsWith('/worker.js')")
+    assert commands.read_text() == after
+    print("Upgraded the document and service worker without closing the pinned tab", flush=True)
+
     page, policy = browser.js("""
         return fetch('/').then(async r => [await r.text(), r.headers.get('content-security-policy')]);
     """)
@@ -468,32 +484,33 @@ def serve_fixture(port, context, handler):
             thread.join()
 
 
-def interrupted_update(browser, state, url, page, policy):
-    # Serve only the document under the fixture's real certificate. First stop
-    # mid-response, then stop after the HTML but before any other asset or API.
+def previous_dashboard(state, document, policy, *, interrupt=False):
     profile = json.loads((state / "dashboard.json").read_text())
     Path("fixture.crt").write_text(profile["certificate"])
     Path("fixture.key").write_text(profile["key"])
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain("fixture.crt", "fixture.key")
-    old = page.replace('data-revision="', 'data-revision="old-', 1).replace("<title>", "<title>Old ", 1)
-    body = old.encode()
-    interrupted = False
 
     class Previous(BaseHTTPRequestHandler):
         def do_GET(self):
-            nonlocal interrupted
-            if self.path != "/":
+            nonlocal interrupt
+            if self.path == "/":
+                mime, data = "text/html; charset=utf-8", document.encode()
+            elif self.path == "/previous-worker.js":
+                mime, data = "text/javascript", b"self.skipWaiting()"
+            else:
                 self.send_error(503)
                 return
             self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Type", mime)
             self.send_header("Content-Security-Policy", policy)
-            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
-            self.wfile.write(body if interrupted else body[:1000])
-            interrupted = True
+            if interrupt and self.path == "/":
+                data = data[:1000]
+                interrupt = False
+            self.wfile.write(data)
 
         def do_POST(self):
             self.close_connection = True
@@ -501,7 +518,24 @@ def interrupted_update(browser, state, url, page, policy):
         def log_message(self, *args):
             pass
 
-    with serve_fixture(profile["port"], context, Previous):
+    return serve_fixture(profile["port"], context, Previous)
+
+
+def load_previous_document(browser, state, url):
+    # Reproduce the first release's external script policy. Give the old
+    # worker a distinct URL so we can observe which one controls the tab.
+    policy = "default-src 'none'; script-src 'self'; connect-src 'self'; worker-src 'self'; style-src 'self'"
+    with previous_dashboard(state, "<!doctype html><title>Initial dashboard</title>", policy):
+        browser.command("Navigate", url=url)
+        browser.wait("document.title === 'Initial dashboard'")
+        browser.js("return navigator.serviceWorker.register('/previous-worker.js').then(() => true)")
+        browser.wait("navigator.serviceWorker.controller?.scriptURL.endsWith('/previous-worker.js')")
+
+
+def interrupted_update(browser, state, url, page, policy):
+    # First stop mid-response, then stop after the HTML but before any other asset or API.
+    old = page.replace('data-revision="', 'data-revision="old-', 1).replace("<title>", "<title>Old ", 1)
+    with previous_dashboard(state, old, policy, interrupt=True):
         browser.command("Navigate", url=url)
         browser.wait("document.title.includes('Waiting')")
         browser.wait("document.title.startsWith('Old ') && el('connection') && !el('connection').hidden")
