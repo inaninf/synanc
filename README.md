@@ -67,10 +67,44 @@ and synanc cannot stage the replacement outside the library on the same filesyst
 parent must belong to your account and have no group or other write permissions.
 Replacing an existing file also requires a filesystem that supports atomic file exchange.
 
-Management runs on a separate, temporary HTTP port on `127.0.0.1`. Each launch uses a fresh
+By default, management uses a temporary HTTP port on `127.0.0.1`. Each launch uses a fresh
 key. The dashboard exits after two minutes without authenticated requests. If the browser
 doesn't open, run `synanc ui --no-open` and open the printed link on the same laptop.
 Keep that link private. It grants control of the service while the dashboard is running.
+
+### Pin the dashboard in Firefox
+
+If you're upgrading, [update the CLI and installed server](#updates-and-service-controls)
+first. Keep the current reader app and pairing.
+
+1. Run `synanc ui --pin` on the laptop. This enables a separate per-user login job for the
+   dashboard. It opens a stable HTTPS address on `127.0.0.1` and prints a certificate
+   fingerprint and a single-use browser code. Use `--no-open` to open the URL yourself.
+2. In a normal Firefox window, check the address and port against Terminal. On the first
+   certificate warning, choose **Advanced** and **View Certificate**. Compare the entire
+   SHA-256 fingerprint with the one printed by synanc. Only if they match, return to the
+   warning and proceed for this site. The certificate belongs only to this dashboard.
+   You don't need to install a root certificate.
+3. Paste the browser code into **Remember this browser** within ten minutes and click
+   **Connect**. Once the library appears, right-click this new HTTPS tab and choose
+   **Pin Tab**. You can close Terminal and any old temporary dashboard tab.
+
+The URL contains no secret. Firefox saves a separate credential in site storage for that
+HTTPS address and port. Anyone using this Firefox profile can manage synanc. Connecting a
+new profile replaces the previous one. To revoke access and any unused setup code, run
+`synanc ui --revoke`. To reconnect after revocation or clearing site data, run
+`synanc ui --pin --no-open` and paste the new code into the dashboard.
+
+The tab stays usable when the reader service is stopped. If Firefox starts before the
+dashboard, a local service worker shows a waiting page and retries. It never caches library
+data or queues actions. If you disabled service workers, reload the tab after login.
+If a connection drops during an action, check the result before trying again.
+
+Run `synanc ui` to reopen the same address and verify its certificate. If you get another
+certificate warning, check the fingerprint again before proceeding. If the port is in use
+or the ten-year certificate expires, close the old tab, run `synanc ui --unpin` and repeat
+setup for a fresh address and certificate. `--unpin` removes the dashboard login
+job, certificate and browser access. The reader service and pairing are unchanged.
 
 ### Updates and service controls
 
@@ -93,10 +127,12 @@ synanc status
 ```
 
 This restarts the service with the same library, address, certificate, reader token and hash cache.
+It also updates the pinned dashboard if enabled, preserving its URL, certificate and browser access.
 If activation fails, `synanc status` reports where an older server is still listening, even
 if the address stayed the same. Retry `synanc install` and wait for `Ready` before pairing.
 `synanc stop` stops the service until the next login or `synanc start`. `synanc uninstall`
-removes the login job, server copy and service settings. The CLI, books and private data remain.
+removes both login jobs, the installed server copy, service settings and pinned dashboard credentials.
+The CLI, books, reader pairing and digest cache remain.
 
 The certificate, key, reader token and digest cache live in `~/Library/Application Support/synanc`
 on macOS and `$XDG_STATE_HOME/synanc` on Linux (default `~/.local/state/synanc`). Keep this
@@ -408,7 +444,9 @@ directories and leaves any personal key and release APK alone. Both checks accep
 Run `cargo test --locked` for the server. To exercise the dashboard in Firefox on Linux,
 build the release binary and run `python3 tests/dashboard_browser.py` from the repository
 root. This requires Bubblewrap and Firefox or Firefox ESR. It uses an isolated network, a
-temporary browser profile, synthetic books and a stub service manager.
+temporary browser profile, synthetic books and a stub service manager. It also restarts
+Firefox and the pinned dashboard in both orders, checks recovery after a lost reply and
+tests rejection of a different certificate on the same port.
 
 From the repository root, run the following to test
 the Kotlin sync engine against the Rust server over loopback. No emulator is needed.

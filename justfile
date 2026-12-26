@@ -8,9 +8,9 @@ default:
 build:
     cargo build --release --locked
 
-# Open the installed server's local dashboard
-ui:
-    synanc ui
+# Open the local dashboard, or use --pin, --revoke or --unpin
+ui *flags:
+    synanc ui "$@"
 
 # Create the encrypted Android signing key once, on your chosen machine
 signing-key:
