@@ -85,8 +85,18 @@ class Firefox:
         wait_for(lambda: self.js("return " + predicate), predicate)
 
     def click(self, button):
-        self.wait(f"el('{button}').getClientRects().length && !el('{button}').disabled")
-        self.js(f"el('{button}').click()")
+        self.click_when_ready(f"el('{button}')", button)
+
+    def click_when_ready(self, selector, description):
+        def attempt():
+            return self.js(f"""
+                const button = {selector};
+                if (!button?.getClientRects().length || button.disabled) return false;
+                button.click();
+                return true;
+            """)
+
+        wait_for(attempt, description)
 
     def pin_tab(self):
         self.command("Marionette:SetContext", value="chrome")
@@ -120,8 +130,7 @@ class Firefox:
         # Never disable certificate validation for the browser session.
         panel = "document.querySelector('net-error-card')?.shadowRoot || document"
         advanced = f"({panel}).getElementById('advanced-button') || el('advancedButton')"
-        self.wait(f"Boolean(({advanced})?.getClientRects().length)")
-        self.js(f"({advanced}).click()")
+        self.click_when_ready(advanced, "Firefox Advanced button")
 
         # The warning can be redrawn while Firefox delays enabling the
         # button. Find the current enabled button and measure it together.
