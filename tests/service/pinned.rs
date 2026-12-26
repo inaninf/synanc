@@ -279,6 +279,47 @@ fn removing_a_dashboard_with_a_missing_profile_retires_the_live_browser() -> Res
 }
 
 #[test]
+fn upgrading_keeps_an_existing_browser_and_binds_subsequent_codes() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.success(&["install", "Reader's books & notes"])?;
+    let (ui, code) = Pinned::setup(&fixture)?;
+    let access: Value = serde_json::from_str(&ui.post("authorize", &code, 200)?)?;
+    let token = access["token"].as_str().unwrap();
+
+    // Recreate the access file written by the initial dashboard release.
+    let path = fixture.state().join("dashboard-access.json");
+    let mut record: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    record.as_object_mut().unwrap().remove("dashboard");
+    fs::write(&path, serde_json::to_vec(&record)?)?;
+    drop(ui);
+    fixture.success(&["install"])?;
+    let ui = Pinned::launch(&fixture)?;
+    fixture.success(&["ui", "--no-open"])?;
+    ui.post("status", token, 200)?;
+    let setup = fixture.success(&["ui", "--pin", "--no-open"])?;
+    ui.post("status", token, 200)?;
+    ui.post("authorize", browser_code(&setup)?, 200)?;
+    ui.post("status", token, 401)?;
+    Ok(())
+}
+
+#[test]
+fn a_retiring_dashboard_cannot_use_its_replacements_setup_code_or_grant() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.success(&["install", "Reader's books & notes"])?;
+    let (old, _) = Pinned::setup(&fixture)?;
+    // The mock job manager leaves the old process alive through removal.
+    fixture.success(&["ui", "--unpin"])?;
+    let (new, code) = Pinned::setup(&fixture)?;
+    old.post("authorize", &code, 401)?;
+    let access: Value = serde_json::from_str(&new.post("authorize", &code, 200)?)?;
+    let token = access["token"].as_str().unwrap();
+    old.post("status", token, 401)?;
+    new.post("status", token, 200)?;
+    Ok(())
+}
+
+#[test]
 fn a_new_dashboard_never_inherits_a_previous_browsers_grant() -> Result<()> {
     let fixture = Fixture::new()?;
     fixture.success(&["install", "Reader's books & notes"])?;

@@ -1,7 +1,7 @@
 //! Opt-in login job. Keep its HTTPS identity separate from reader pairing.
 mod access;
 
-pub(crate) use access::{authorized, offer, redeem, revoke};
+pub(crate) use access::{Grants, revoke};
 
 use super::{Job, Manager, private_directory, write_file};
 use anyhow::{Context, Result, bail, ensure};

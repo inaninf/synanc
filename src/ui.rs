@@ -85,7 +85,7 @@ enum Access {
         key: String,
         last_use: watch::Sender<Instant>,
     },
-    Pinned(PathBuf),
+    Pinned(dashboard::Grants),
 }
 
 impl Access {
@@ -101,7 +101,7 @@ impl Access {
                 last_use.send_replace(Instant::now());
                 Ok(())
             }
-            Self::Pinned(state) => match dashboard::authorized(state, key) {
+            Self::Pinned(grants) => match grants.authorized(key) {
                 Ok(true) => Ok(()),
                 Ok(false) => Err(StatusCode::UNAUTHORIZED),
                 Err(_) => Err(StatusCode::SERVICE_UNAVAILABLE),
@@ -172,7 +172,7 @@ pub async fn open_pinned(state: PathBuf, pin: bool, no_open: bool) -> Result<()>
         );
         println!(
             "One-time browser code (10 minutes): {}",
-            dashboard::offer(&state)?
+            dashboard::Grants::new(state, &profile)?.offer()?
         );
         println!("Paste the code in the dashboard, then pin the tab. Keep the code private.");
     }
@@ -195,7 +195,7 @@ pub async fn run_pinned(state: PathBuf) -> Result<()> {
         host: address.to_string(),
         origin: format!("https://{address}"),
         controls: Controls::new(state.clone()),
-        access: Access::Pinned(state),
+        access: Access::Pinned(dashboard::Grants::new(state, &profile)?),
     });
     serve(
         listener,
@@ -349,13 +349,13 @@ impl Dashboard {
         if auth.next().is_some() {
             return error(StatusCode::UNAUTHORIZED);
         }
-        if let Access::Pinned(state) = &self.access
+        if let Access::Pinned(grants) = &self.access
             && path == "/api/authorize"
         {
             if body.size_hint().exact() != Some(0) {
                 return error(StatusCode::BAD_REQUEST);
             }
-            return match dashboard::redeem(state, key) {
+            return match grants.redeem(key) {
                 Ok(Some(token)) => full(
                     StatusCode::OK,
                     serde_json::json!({"token": token}).to_string(),
