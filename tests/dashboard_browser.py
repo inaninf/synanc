@@ -543,7 +543,7 @@ def serve_fixture(port, context, handler):
             thread.join()
 
 
-def previous_dashboard(state, document, policy, *, interrupt=False):
+def previous_dashboard(state, document, policy, *, interrupt=None):
     profile = json.loads((state / "dashboard.json").read_text())
     Path("fixture.crt").write_text(profile["certificate"])
     Path("fixture.key").write_text(profile["key"])
@@ -567,8 +567,13 @@ def previous_dashboard(state, document, policy, *, interrupt=False):
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             if interrupt and self.path == "/":
-                data = data[:1000]
-                interrupt = False
+                mode, interrupt = interrupt, None
+                self.wfile.write(data[:1000])
+                if mode == "stall":
+                    # Keep the body incomplete until the browser gives up.
+                    self.connection.settimeout(15)
+                    self.connection.recv(1)
+                return
             self.wfile.write(data)
 
         def do_POST(self):
@@ -594,7 +599,10 @@ def load_previous_document(browser, state, url):
 def interrupted_update(browser, state, url, page, policy):
     # First stop mid-response, then stop after the HTML but before any other asset or API.
     old = page.replace('data-revision="', 'data-revision="old-', 1).replace("<title>", "<title>Old ", 1)
-    with previous_dashboard(state, old, policy, interrupt=True):
+    with previous_dashboard(state, old, policy, interrupt="disconnect"):
+        browser.command("Navigate", url=url)
+        browser.wait("document.title.includes('Waiting')")
+    with previous_dashboard(state, old, policy, interrupt="stall"):
         browser.command("Navigate", url=url)
         browser.wait("document.title.includes('Waiting')")
         browser.wait("document.title.startsWith('Old ') && el('connection') && !el('connection').hidden")

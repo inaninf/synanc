@@ -5,7 +5,9 @@ self.addEventListener("install", event => event.waitUntil(self.skipWaiting()));
 // An update can stop the server after it sends the headers. Wait for the
 // whole document before handing it to Firefox, including the reconnect code.
 async function loadPage(request) {
-    const response = await fetch(request);
+    // A stalled local listener may keep the socket open after a partial
+    // write. Bound the body read as well as the initial connection.
+    const response = await fetch(request, { signal: AbortSignal.timeout(5000) });
     const body = await response.clone().arrayBuffer();
     const length = response.headers.get("Content-Length");
     if (!response.ok || (length !== null && body.byteLength !== Number(length))) {
