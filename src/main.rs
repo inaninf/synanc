@@ -19,7 +19,7 @@ use identity::{Identity, Pairing};
 use rusqlite::{Connection, OpenFlags};
 use std::convert::Infallible;
 use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io;
+use std::io::{self, IsTerminal};
 use std::net::SocketAddr;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -209,8 +209,27 @@ fn prepare_state(state: &Path, library: &Path, pairing: Pairing) -> Result<(File
 }
 
 fn scan_library(catalog: &mut Catalog) -> Result<Manifest> {
+    let interactive = io::stderr().is_terminal();
     let start = Instant::now();
-    let (manifest, stats) = catalog.scan().context("scanning the library")?;
+    let mut last_update = 0;
+    let scan = catalog.scan_with_progress(|stats| {
+        if interactive {
+            let seconds = start.elapsed().as_secs();
+            if seconds > last_update {
+                eprint!(
+                    "\rIndexing... {} MiB read in {seconds}s   Files hashed: {}",
+                    stats.hashed_bytes / (1024 * 1024),
+                    stats.hashed_files,
+                );
+                last_update = seconds;
+            }
+        }
+        Ok(())
+    });
+    if last_update > 0 {
+        eprintln!();
+    }
+    let (manifest, stats) = scan.context("scanning the library")?;
     eprintln!(
         "{} files, hashed {} ({} bytes) in {:.2?}",
         manifest.files.len(),
