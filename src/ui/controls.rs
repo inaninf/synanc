@@ -100,8 +100,8 @@ impl Controls {
                 let active = pairing.insert(BrowserPairing::start(session)?);
                 return Ok(active.poll().await);
             }
-            "/api/start" => spawn_blocking(service::start).await??,
-            "/api/stop" => spawn_blocking(service::stop).await??,
+            "/api/start" => spawn_blocking(move || service::start(&state)).await??,
+            "/api/stop" => spawn_blocking(move || service::stop(&state)).await??,
             "/api/revoke" => spawn_blocking(move || revoke(&state)).await??,
             _ => bail!("Unknown dashboard action."),
         }

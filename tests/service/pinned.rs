@@ -71,7 +71,11 @@ impl Pinned {
                 .with_no_client_auth(),
         );
         let mut command = fixture.process()?;
-        command.arg("run-dashboard").arg(&state);
+        // A login job may not inherit a shell override of XDG_STATE_HOME.
+        command
+            .env("XDG_STATE_HOME", fixture.root().join("other"))
+            .arg("run-dashboard")
+            .arg(&state);
         let service = Running(command.spawn()?);
         Ok(Self {
             _service: service,
@@ -142,7 +146,11 @@ fn a_code_authorizes_one_browser_independently_of_the_reader() -> Result<()> {
     assert!(ui.post("status", token, 200)?.contains("waiting"));
     let file = fs::read_to_string(fixture.state().join("dashboard-access.json"))?;
     assert!(!file.contains(token) && !file.contains(&code));
+    let before = fs::read_to_string(fixture.root().join("actions"))?;
     let setup = fixture.success(&["ui", "--pin", "--no-open"])?;
+    let commands = fs::read_to_string(fixture.root().join("actions"))?;
+    let additional = commands.strip_prefix(&before).unwrap();
+    assert!(!additional.contains("bootout") && !additional.contains("restart"));
     let replacement = setup
         .lines()
         .find(|s| s.starts_with("One-time browser code"))
@@ -189,13 +197,14 @@ fn dashboard_survives_updates_and_refuses_another_listener() -> Result<()> {
     ui.post("status", token, 200)?;
     fixture.success(&["stop"])?;
     ui.post("start", token, 200)?;
+    ui.post("stop", token, 200)?;
     let commands = fs::read_to_string(fixture.root().join("actions"))?;
     let restarts = if cfg!(target_os = "macos") {
         "bootout gui/"
     } else {
         "restart synanc-dashboard.service"
     };
-    assert!(commands.matches(restarts).count() >= 3);
+    assert!(commands.matches(restarts).count() >= 2);
     fixture.success(&["ui", "--unpin"])?;
     assert!(!job(&fixture).exists());
     assert!(!fixture.state().join("dashboard.json").exists());

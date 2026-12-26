@@ -279,15 +279,14 @@ fn installed(state: &Path) -> Result<(Manager, File)> {
     Ok((manager, lock))
 }
 
-pub fn start() -> Result<()> {
-    let (manager, _lock) = installed(&default_state_dir()?)?;
+pub fn start(state: &Path) -> Result<()> {
+    let (manager, _lock) = installed(state)?;
     manager.start()
 }
 
-pub fn stop() -> Result<()> {
-    let state = default_state_dir()?;
-    let (manager, _lock) = installed(&state)?;
-    let _session = pairing::session_lock(&state)?;
+pub fn stop(state: &Path) -> Result<()> {
+    let (manager, _lock) = installed(state)?;
+    let _session = pairing::session_lock(state)?;
     manager.stop()
 }
 

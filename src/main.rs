@@ -317,12 +317,12 @@ async fn main() -> Result<()> {
             }
             Command::RunDashboard { state } => ui::run_pinned(state).await,
             Command::Start => {
-                service::start()?;
+                service::start(&default_state_dir()?)?;
                 println!("Start requested. Check readiness with 'synanc status'.");
                 Ok(())
             }
             Command::Stop => {
-                service::stop()?;
+                service::stop(&default_state_dir()?)?;
                 println!("Stopped until the next login or 'synanc start'.");
                 Ok(())
             }

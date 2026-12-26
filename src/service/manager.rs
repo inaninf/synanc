@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub(crate) struct Manager {
+pub(super) struct Manager {
     pub path: PathBuf,
     pub definition: Vec<u8>,
     kind: Supervisor,
@@ -19,7 +19,7 @@ enum Supervisor {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum Job {
+pub(super) enum Job {
     Reader,
     Dashboard,
 }
@@ -140,6 +140,17 @@ impl Manager {
             self.path.display()
         );
         Ok(())
+    }
+
+    // Reissuing a browser code should also repair a failed enable, without
+    // stopping a dashboard that may be pairing a reader or scanning books.
+    pub fn ensure_enabled(&self) -> Result<()> {
+        match &self.kind {
+            #[cfg(any(test, target_os = "macos"))]
+            Supervisor::Launchd { .. } => self.start(),
+            #[cfg(any(test, target_os = "linux"))]
+            Supervisor::Systemd { unit } => run(systemctl().args(["enable", "--now", unit])),
+        }
     }
 
     pub fn activate(&self) -> Result<()> {

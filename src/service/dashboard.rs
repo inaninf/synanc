@@ -133,7 +133,11 @@ pub fn enable(state: &Path) -> Result<Profile> {
     } else {
         Profile::create(state, config.listen)?
     };
-    activate(&manager)?;
+    if existing && manager.path.try_exists()? {
+        manager.ensure_enabled()?;
+    } else {
+        activate(&manager)?;
+    }
     Ok(profile)
 }
 
