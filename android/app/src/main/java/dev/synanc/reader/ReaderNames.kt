@@ -16,8 +16,15 @@ private fun readerChar(c: Char): Char = when (c) {
 }
 
 private fun readerName(part: String): String {
-    if (part.none { readerChar(it) != it }) return part
-    return buildString(part.length) { for (c in part) append(readerChar(c)) }
+    // FAT can treat trailing dots as absent and reject trailing spaces.
+    val end = part.indexOfLast { it != '.' && it != ' ' }
+    if (end == part.lastIndex && part.none { readerChar(it) != it }) return part
+    return buildString(part.length) {
+        for ((i, c) in part.withIndex()) {
+            if (i <= end) append(readerChar(c))
+            else append(if (c == '.') '\uff0e' else '\u2420')
+        }
+    }
 }
 
 internal class ManifestPaths(

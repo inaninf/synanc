@@ -67,6 +67,30 @@ class ReaderNamesTest {
         assertEquals(Counts(), sync(files))
     }
 
+    @Test fun trailingDotsAndSpacesCannotMakeNamesDisappearOrMerge() {
+        val files = mapOf("A./B " to "a", "A/B" to "b", "A ./B. " to "c", "A.B/One Two" to "d")
+        assertEquals(Counts(downloaded = files.size), sync(files))
+        assertEquals(mapOf(
+            "A\uff0e/B\u2420" to "a", "A/B" to "b", "A\u2420\uff0e/B\uff0e\u2420" to "c",
+            "A.B/One Two" to "d",
+        ), readerFiles(root))
+        assertEquals(Counts(), sync(files))
+    }
+
+    @Test fun aTrailingDotAliasCannotSupplyOrRetireThePlainName() {
+        // Simulate a volume where both lookups return the same file.
+        put("plain", "story")
+        Files.createLink(root.resolve("plain."), root.resolve("plain"))
+        val files = mapOf("plain." to "story")
+        assertEquals(Counts(downloaded = 1), sync(files))
+        assertEquals("story", root.resolve("plain.").readText())
+        assertEquals("story", root.resolve("plain\uff0e").readText())
+        records.record(book("plain.", "story".toByteArray()))
+        assertEquals(Counts(), sync(files))
+        assertEquals("story", root.resolve("plain.").readText())
+        assertEquals(setOf("plain\uff0e"), records.entries().keys)
+    }
+
     @Test fun collisionsFailBeforeRecoveryEvenForDifferentBooksInTwoMappedFolders() {
         val interrupted = PendingAddition(book("old", "data".toByteArray()))
         records.pending = interrupted

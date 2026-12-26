@@ -120,10 +120,33 @@ private fun Destination.bookPath(path: String, createParents: Boolean = false): 
 private fun Destination.resolveBook(path: String, createParents: Boolean = false): Path =
     requireNotNull(bookPath(path, createParents)) { "Expected a directory above ${root.resolve(path)}" }
 
+// On some cards "book." opens "book". Neither a matching digest nor an old
+// index entry is enough to move or delete the plain name through that alias.
+private fun Destination.ambiguousEnding(path: String): Boolean {
+    if (path.last() !in ". " && "./" !in path && " /" !in path) return false
+    var parent = root
+    for (part in components(path)) {
+        val file = childPath(parent, part)
+        val attrs = attributes(file) ?: return false
+        if (attrs.isSymbolicLink) return true
+        val plain = part.trimEnd('.', ' ')
+        if (plain.isEmpty()) return true
+        if (plain != part) {
+            val other = childPath(parent, plain)
+            val alias = attributes(other)
+            if (alias != null && (alias.isSymbolicLink || Files.isSameFile(file, other))) return true
+        }
+        if (!attrs.isDirectory) return false
+        parent = file
+    }
+    return false
+}
+
 // Some volumes reject even a lookup using the original spelling. Only probe
 // this exact name. Errors reading an actual book still abort verification.
 private fun Destination.originalCopy(book: Book): Path? {
     return try {
+        if (ambiguousEnding(book.path)) return null
         val path = bookPath(book.path) ?: return null
         path.takeIf { attributes(it)?.isRegularFile == true }
     } catch (_: FileSystemException) {
@@ -574,7 +597,7 @@ internal fun Destination.synchronize(
         val name = key(path)
         if (name in paths.files) continue
         checkRunning()
-        if (layoutChanged(path, name, paths)) {
+        if (ambiguousEnding(path) || layoutChanged(path, name, paths)) {
             plan.releaseMissing(path)
             entries.remove()
         } else if (name !in paths.ignored && digest.isNotEmpty()) {
