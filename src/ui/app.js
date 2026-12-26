@@ -26,6 +26,7 @@ let scanning = false;
 let expires = 0;
 // Only the page that opened the code should keep it alive or cancel it.
 let pairingId = null;
+let closingPair = false;
 
 function message(id, text = "") {
     byId(id).textContent = text;
@@ -34,6 +35,7 @@ function message(id, text = "") {
 
 async function api(action, options = {}, credential = key) {
     const enrolling = action === "authorize";
+    const timed = ["status", "cancel", "pair-status", "pair-result"].includes(action);
     if (pinned && !enrolling && localStorage.getItem(browserKey) !== credential) {
         location.reload();
         throw new Error("Browser access changed.");
@@ -43,7 +45,7 @@ async function api(action, options = {}, credential = key) {
         headers: { Authorization: "Bearer " + credential, "Content-Type": "application/json" },
         credentials: "omit",
         redirect: "error",
-        signal: action === "status" ? AbortSignal.timeout(8000) : undefined,
+        signal: timed ? AbortSignal.timeout(8000) : undefined,
         ...options
     }).catch(() => {
         if (pinned) {
@@ -169,7 +171,11 @@ function showStatus(data) {
 }
 
 function showPairing(session) {
-    if (session?.code) {
+    if (session.pending) {
+        message("pair-error");
+        return;
+    }
+    if (session.code) {
         pairingId = session.id;
         message("pair-error");
         expires = Date.now() + session.remaining;
@@ -183,17 +189,27 @@ function showPairing(session) {
     } else {
         pairingId = null;
         pairing.close();
+        setClosingPair(false);
         byId("digits").textContent = "";
-        if (session?.sent) message("notice", "Credentials sent. Finish setup on the reader.");
-        if (session?.cancelled) message("notice", "Pairing closed. No credentials were sent.");
-        if (session?.superseded) {
-            message("error", "Another pairing session started. Check the reader or revoke access if unsure.");
+        if (session.sent) message("notice", "Credentials sent. Finish setup on the reader.");
+        if (session.cancelled) message("notice", "Pairing closed. No credentials were sent.");
+        if (session.superseded) {
+            message("error", "Pairing result unavailable. Check the reader or revoke access if unsure.");
         }
-        if (session?.error) message("error", session.error);
+        if (session.error) message("error", session.error);
     }
 }
 
+function setClosingPair(closing) {
+    closingPair = closing;
+    byId("pair-steps").hidden = closing;
+    byId("pair-wait").hidden = !closing;
+    byId("cancel-pair").textContent = closing ? "Close" : "Cancel pairing";
+    if (closing) byId("digits").textContent = "";
+}
+
 function countdown() {
+    if (closingPair) return;
     const seconds = Math.max(0, Math.ceil((expires - Date.now()) / 1000));
     byId("time").textContent = Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
     if (!seconds) byId("digits").textContent = "Expired";
@@ -205,7 +221,7 @@ async function poll() {
     polling = true;
     try {
         if (pairingId) {
-            const result = await api("pair-status", {
+            const result = await api(closingPair ? "pair-result" : "pair-status", {
                 body: JSON.stringify(pairingId)
             });
             if (before === generation) showPairing(result);
@@ -246,6 +262,7 @@ async function act(action) {
     message("error");
     message("notice");
     message("pair-error");
+    if (action === "cancel") setClosingPair(true);
     refreshButtons();
     try {
         const result = await api(action, action === "cancel" ? { body: JSON.stringify(pairingId) } : {});
@@ -254,9 +271,8 @@ async function act(action) {
         if (action === "stop") message("notice", "Stop requested. The service starts again at login.");
         if (action === "revoke") message("notice", "Access revoked. Pair each reader you still use.");
     } catch (error) {
-        // Never retry an action after a lost reply. Dropping the code also
-        // stops renewing its short server lease if cancellation didn't arrive.
-        if (action === "cancel") showPairing(null);
+        // Keep the session ID after a lost Cancel reply. Only check its
+        // outcome, without repeating Cancel or renewing the code.
         message(pairing.open ? "pair-error" : "error", error.message);
     } finally {
         working = false;
@@ -432,10 +448,17 @@ byId("next").onclick = () => { page++; renderChanges(); };
 byId("prev").onclick = () => { page--; renderChanges(); };
 byId("scan").onclick = scan;
 byId("pair").onclick = () => act("pair");
-byId("cancel-pair").onclick = () => act("cancel");
+byId("cancel-pair").onclick = () => {
+    if (closingPair) {
+        generation++;
+        showPairing({ error: "Delivery unconfirmed. Check the reader or revoke access if unsure." });
+    } else {
+        act("cancel");
+    }
+};
 pairing.oncancel = event => {
     event.preventDefault();
-    act("cancel");
+    byId("cancel-pair").click();
 };
 byId("start").onclick = () => act("start");
 byId("stop").onclick = () => {
@@ -450,7 +473,7 @@ byId("back").onclick = () => byId("confirm").close();
 byId("help").onclick = () => byId("guide").showModal();
 byId("done").onclick = () => byId("guide").close();
 window.addEventListener("pagehide", () => {
-    if (pairingId) {
+    if (pairingId && !closingPair) {
         api("cancel", { body: JSON.stringify(pairingId), keepalive: true }).catch(() => {});
     }
 });

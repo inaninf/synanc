@@ -174,13 +174,16 @@
     </dialog>
     <dialog id="pairing" aria-labelledby="pair-title">
         <h2 id="pair-title">Pair a reader</h2>
-        <p>On the reader, join the same Wi-Fi and open synanc. If a laptop is already paired,
-            tap <b>Settings</b> and then <b>Pair again</b>.</p>
-        <p>Tap <b>Browse</b>, select this laptop, enter these digits and tap <b>Pair laptop</b>.</p>
-        <div id="digits"></div>
-        <p class="timer">Expires in <b id="time"></b> &middot; Three attempts</p>
-        <p>Keep this tab open while pairing. If it loses contact for five seconds, the code closes.</p>
-        <p id="manual"></p>
+        <div id="pair-steps">
+            <p>On the reader, join the same Wi-Fi and open synanc. If a laptop is already paired,
+                tap <b>Settings</b> and then <b>Pair again</b>.</p>
+            <p>Tap <b>Browse</b>, select this laptop, enter these digits and tap <b>Pair laptop</b>.</p>
+            <div id="digits"></div>
+            <p class="timer">Expires in <b id="time"></b> &middot; Three attempts</p>
+            <p>Keep this tab open while pairing. If it loses contact for five seconds, the code closes.</p>
+            <p id="manual"></p>
+        </div>
+        <p id="pair-wait" role="status" hidden>Checking whether credentials were sent...</p>
         <p class="warning" id="pair-error" role="alert" hidden></p>
         <div class="actions"><button id="cancel-pair">Cancel pairing</button></div>
     </dialog>

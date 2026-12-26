@@ -119,6 +119,7 @@ fn dashboard_requires_its_own_key_host_and_origin_before_any_action() -> Result<
         "scan",
         "pair",
         "pair-status",
+        "pair-result",
         "cancel",
         "start",
         "stop",
@@ -145,7 +146,7 @@ fn dashboard_requires_its_own_key_host_and_origin_before_any_action() -> Result<
     }
     let untouched = fixture.success(&["pairing", "--print-only"])?;
     assert!(untouched == reader);
-    for path in ["/api/cancel", "/api/pair-status"] {
+    for path in ["/api/cancel", "/api/pair-status", "/api/pair-result"] {
         let missing = ui.request("POST", path, &host, &origin, &ui.key, "")?;
         assert!(missing.starts_with("HTTP/1.1 400"));
     }
@@ -213,6 +214,7 @@ fn preview_and_pair_against_an_installed_service() -> Result<()> {
     assert!(session["id"].is_string() && first != id);
     assert_eq!(ui.post("cancel", 200, &first)?["superseded"], true);
     assert_eq!(ui.post("pair-status", 200, &first)?["superseded"], true);
+    assert_eq!(ui.post("pair-result", 200, &first)?["superseded"], true);
     assert_eq!(ui.post("pair-status", 200, &id)?["port"], session["port"]);
     assert!(ui.action("status", 200)?.get("pairing").is_none());
     let port = session["port"].as_u64().unwrap() as u16;
@@ -231,15 +233,17 @@ fn preview_and_pair_against_an_installed_service() -> Result<()> {
     assert!(&credentials[2..] == original.trim().as_bytes());
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
-        let state = ui.post("pair-status", 200, &id)?;
+        let state = ui.post("pair-result", 200, &id)?;
         if state["sent"] == true {
             break;
         }
+        assert_eq!(state, json!({"pending": true}));
         ensure!(Instant::now() < deadline, "pairing did not finish");
         std::thread::sleep(Duration::from_millis(10));
     }
     // The first poll can still be in flight when the owner clicks Cancel.
     assert_eq!(ui.post("cancel", 200, &id)?, json!({"sent": true}));
+    assert_eq!(ui.post("pair-result", 200, &id)?, json!({"sent": true}));
     assert_eq!(ui.post("pair-status", 200, &id)?, json!({"sent": true}));
     assert_eq!(ui.action("revoke", 200)?, Value::Null);
     assert!(original != fixture.success(&["pairing", "--print-only"])?);
@@ -283,7 +287,7 @@ fn status_reports_startup_before_the_address_is_written() -> Result<()> {
 }
 
 #[test]
-fn ordinary_status_polls_do_not_keep_an_abandoned_code_alive() -> Result<()> {
+fn checking_status_and_delivery_does_not_keep_an_abandoned_code_alive() -> Result<()> {
     let fixture = Fixture::new()?;
     let address = TcpListener::bind("127.0.0.1:0")?.local_addr()?;
     fixture.success(&[
@@ -295,6 +299,8 @@ fn ordinary_status_polls_do_not_keep_an_abandoned_code_alive() -> Result<()> {
     let _server = fixture.start_installed()?;
     let ui = Dashboard::open(&fixture)?;
     let session = ui.action("pair", 200)?;
+    let id = session["id"].to_string();
+    assert_eq!(ui.post("pair-result", 200, &id)?, json!({"pending": true}));
     let port = session["port"].as_u64().unwrap() as u16;
     let deadline = Instant::now() + Duration::from_secs(7);
     while TcpListener::bind(("127.0.0.1", port)).is_err() {
@@ -303,10 +309,13 @@ fn ordinary_status_polls_do_not_keep_an_abandoned_code_alive() -> Result<()> {
             "abandoned pairing listener still open"
         );
         assert!(ui.action("status", 200)?.get("pairing").is_none());
+        let result = ui.post("pair-result", 200, &id)?;
+        assert!(result == json!({"pending": true}) || result == json!({"cancelled": true}));
         std::thread::sleep(Duration::from_millis(250));
     }
-    let stale = ui.post("pair-status", 200, &session["id"].to_string())?;
+    let stale = ui.post("pair-status", 200, &id)?;
     assert_eq!(stale, json!({"cancelled": true}));
+    assert_eq!(ui.post("pair-result", 200, &id)?, stale);
     ui.action("stop", 200)?;
     Ok(())
 }

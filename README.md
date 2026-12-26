@@ -266,9 +266,10 @@ The temporary pairing listener closes after one successful exchange, three attem
 or cancellation. HTTPS keeps running. If you run out of time, start pairing again and browse again.
 Keep the pairing tab open. If the dashboard loses contact with that tab for five seconds,
 it ends the session. Use **Cancel pairing** for immediate cancellation. If credentials have
-already been sent, Cancel reports that. The dashboard keeps the result until a new pairing
-attempt starts. If a second tab starts pairing before the first tab sees its result, the
-first tab warns you to check the reader. Use **Revoke access** if you're unsure.
+already been sent, Cancel reports that. If the reply is lost, the tab checks for a result
+without keeping the code alive or repeating Cancel. The dashboard keeps the result until
+the next pairing attempt or dashboard restart. If the result is unavailable, check the
+reader or use **Revoke access** if you're unsure.
 Close pairing before stopping, updating or uninstalling the service or revoking credentials.
 This also applies to sessions opened in another dashboard or terminal.
 If a firewall blocks the temporary port, select Use a long code. Enter the normal HTTPS address

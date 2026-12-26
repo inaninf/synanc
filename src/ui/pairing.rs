@@ -9,6 +9,12 @@ use tokio::time::{Instant, sleep_until};
 // The owning page polls once a second. Closing a tab can discard its final fetch.
 const GRACE: Duration = Duration::from_secs(5);
 
+pub(super) enum PairingAction {
+    Renew,
+    Cancel,
+    Result,
+}
+
 pub(super) struct BrowserPairing {
     id: String,
     state: State,
@@ -75,6 +81,14 @@ impl BrowserPairing {
     pub async fn cancel(&mut self) -> Value {
         if let State::Open { lease, .. } = &self.state {
             lease.send_replace(Instant::now());
+        }
+        self.finish().await
+    }
+
+    // If Cancel never reached us, checking delivery must let the lease expire.
+    pub async fn result(&mut self) -> Value {
+        if self.is_open() {
+            return json!({"pending": true});
         }
         self.finish().await
     }

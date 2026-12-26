@@ -19,6 +19,7 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
+use pairing::PairingAction;
 use sha2::{Digest, Sha256};
 use std::convert::Infallible;
 use std::io::{self, Write};
@@ -356,7 +357,13 @@ impl Dashboard {
             },
         }
         let status_request = path == "/api/status";
-        let result = if matches!(path, "/api/save-rules" | "/api/pair-status" | "/api/cancel") {
+        let pairing = match path {
+            "/api/pair-status" => Some(PairingAction::Renew),
+            "/api/pair-result" => Some(PairingAction::Result),
+            "/api/cancel" => Some(PairingAction::Cancel),
+            _ => None,
+        };
+        let result = if path == "/api/save-rules" || pairing.is_some() {
             if req
                 .headers()
                 .get(CONTENT_TYPE)
@@ -364,25 +371,27 @@ impl Dashboard {
             {
                 return error(StatusCode::UNSUPPORTED_MEDIA_TYPE);
             }
-            let edit = path == "/api/save-rules";
-            let cancel = path == "/api/cancel";
-            let limit = if edit { 2 * 1024 * 1024 } else { 64 };
+            let limit = if pairing.is_some() {
+                64
+            } else {
+                2 * 1024 * 1024
+            };
             let body = Limited::new(req.into_body(), limit).collect();
             let bytes = match tokio::time::timeout(Duration::from_secs(5), body).await {
                 Err(_) => return error(StatusCode::REQUEST_TIMEOUT),
                 Ok(Err(_)) => return error(StatusCode::PAYLOAD_TOO_LARGE),
                 Ok(Ok(body)) => body.to_bytes(),
             };
-            if edit {
+            if let Some(action) = pairing {
+                let Ok(id) = serde_json::from_slice::<String>(&bytes) else {
+                    return error(StatusCode::BAD_REQUEST);
+                };
+                self.controls.update_pairing(&id, action).await
+            } else {
                 let Ok(rules) = serde_json::from_slice(&bytes) else {
                     return error(StatusCode::BAD_REQUEST);
                 };
                 self.controls.save_rules(rules).await
-            } else {
-                let Ok(id) = serde_json::from_slice::<String>(&bytes) else {
-                    return error(StatusCode::BAD_REQUEST);
-                };
-                self.controls.update_pairing(&id, cancel).await
             }
         } else {
             if req.body().size_hint().exact() != Some(0) {

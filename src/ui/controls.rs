@@ -1,4 +1,4 @@
-use super::pairing::BrowserPairing;
+use super::pairing::{BrowserPairing, PairingAction};
 use crate::{Pairing, discovery, pairing, read_or_rotate_pairing, service};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -35,16 +35,16 @@ impl Controls {
         }
     }
 
-    pub async fn update_pairing(&self, id: &str, cancel: bool) -> Result<Value> {
+    pub async fn update_pairing(&self, id: &str, action: PairingAction) -> Result<Value> {
         let mut pairing = self.pairing.lock().await;
         let Some(session) = pairing.as_mut().filter(|s| s.belongs_to(id)) else {
             return Ok(json!({"superseded": true}));
         };
-        if cancel {
-            Ok(session.cancel().await)
-        } else {
-            Ok(session.poll().await)
-        }
+        Ok(match action {
+            PairingAction::Cancel => session.cancel().await,
+            PairingAction::Renew => session.poll().await,
+            PairingAction::Result => session.result().await,
+        })
     }
 
     pub async fn save_rules(&self, edit: IgnoreFile) -> Result<Value> {

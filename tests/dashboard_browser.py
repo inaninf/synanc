@@ -297,8 +297,26 @@ def check():
     check_progress(browser, state)
     browser.click("pair")
     browser.wait("el('pairing').open")
+    # Lose the reply after the real dashboard has cancelled. The page must
+    # recover the result without either a second Cancel or another renewal.
+    browser.js("""
+        window.pairRequests = [];
+        window.savedFetch = window.fetch;
+        window.fetch = async (url, options) => {
+            if (url.startsWith('/api/')) window.pairRequests.push(url);
+            const response = await window.savedFetch(url, options);
+            if (url === '/api/cancel') {
+                await response.text();
+                throw new TypeError('Lost Cancel reply');
+            }
+            return response;
+        };
+    """)
     browser.click("cancel-pair")
     browser.wait("!el('pairing').open && el('notice').textContent.includes('No credentials')")
+    calls = browser.js("window.fetch = window.savedFetch; return window.pairRequests")
+    assert calls.count("/api/cancel") == 1
+    assert calls[calls.index("/api/cancel") + 1] == "/api/pair-result"
     browser.click("pair")
     browser.wait("el('pairing').open")
 
