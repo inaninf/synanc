@@ -1,7 +1,9 @@
 use super::*;
 use anyhow::Context;
-use rustls::pki_types::{CertificateDer, pem::PemObject};
-use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
+use rustls::{
+    ClientConfig, ClientConnection, RootCertStore, ServerConfig, ServerConnection, StreamOwned,
+};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -175,6 +177,47 @@ fn a_code_authorizes_one_browser_independently_of_the_reader() -> Result<()> {
     fixture.success(&["ui", "--revoke"])?;
     ui.post("status", current, 401)?;
     assert_eq!(reader, fixture.success(&["pairing", "--print-only"])?);
+    Ok(())
+}
+
+#[test]
+fn issuing_a_code_against_an_older_job_preserves_the_working_browser() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.success(&["install", "Reader's books & notes"])?;
+    let (ui, token) = Pinned::connected(&fixture)?;
+    let address = ui.address;
+    drop(ui);
+
+    // After a failed update the old job can still have the correct certificate
+    // and a working grant, but no support for the new credential format.
+    let state = fixture.state();
+    let path = state.join("dashboard-access.json");
+    let digest: [u8; 32] = Sha256::digest(token.as_bytes()).into();
+    let previous = serde_json::to_vec(&serde_json::json!({"browser": digest, "offer": null}))?;
+    fs::write(&path, &previous)?;
+    let profile: Value = serde_json::from_slice(&fs::read(state.join("dashboard.json"))?)?;
+    let cert = CertificateDer::from_pem_slice(profile["certificate"].as_str().unwrap().as_bytes())?;
+    let key = PrivateKeyDer::from_pem_slice(profile["key"].as_str().unwrap().as_bytes())?;
+    let tls = ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert], key)?;
+    let listener = TcpListener::bind(address)?;
+    let old = std::thread::spawn(move || -> Result<()> {
+        let (socket, _) = listener.accept()?;
+        socket.set_read_timeout(Some(Duration::from_secs(5)))?;
+        let mut stream = StreamOwned::new(ServerConnection::new(Arc::new(tls))?, socket);
+        let mut request = String::new();
+        BufReader::new(&mut stream).read_line(&mut request)?;
+        ensure!(request.starts_with("HEAD "));
+        stream.write_all(b"HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\n\r\n")?;
+        Ok(())
+    });
+    let result = fixture.command(&["ui", "--pin", "--no-open"])?;
+    let served = old.join().unwrap();
+    ensure!(!result.status.success() && result.stdout.is_empty());
+    served?;
+    assert!(String::from_utf8_lossy(&result.stderr).contains("synanc install"));
+    assert!(fs::read(path)? == previous);
     Ok(())
 }
 

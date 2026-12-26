@@ -75,8 +75,9 @@ Keep that link private. It grants control of the service while the dashboard is 
 ### Pin the dashboard in Firefox
 
 If you're upgrading, [update the CLI and installed server](#updates-and-service-controls)
-before requesting a new browser code. Older dashboard jobs cannot read newly issued
-codes. Keep the current reader app and pairing.
+before requesting a new browser code. If the running dashboard cannot confirm support
+for new codes, synanc leaves browser access alone. Retry `synanc install` before running
+`synanc ui --pin` again. Keep the current reader app and pairing.
 
 1. Run `synanc ui --pin` on the laptop. This enables a separate per-user login job for the
    dashboard. It opens a stable HTTPS address on `127.0.0.1` and prints a certificate

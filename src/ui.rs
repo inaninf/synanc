@@ -160,7 +160,7 @@ pub async fn open_pinned(state: PathBuf, pin: bool, no_open: bool) -> Result<()>
         dashboard::start(&state)?
     };
     let address = profile.address();
-    profile.wait_ready().await.with_context(|| format!(
+    profile.wait_ready(pin).await.with_context(|| format!(
         "cannot verify the dashboard at {address}. Check for a port conflict or rerun 'synanc install'"
     ))?;
     let url = format!("https://{address}/");
@@ -310,6 +310,12 @@ impl Dashboard {
             return error(StatusCode::FORBIDDEN);
         }
         let path = req.uri.path();
+        if req.method == Method::HEAD
+            && path == dashboard::BOUND_GRANTS
+            && matches!(self.access, Access::Pinned(_))
+        {
+            return full(StatusCode::NO_CONTENT, Bytes::new(), "text/plain");
+        }
         if req.method == Method::GET {
             let (mime, data) = match path {
                 "/" => {

@@ -14,11 +14,13 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::{sleep, timeout};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 const PROFILE: &str = "dashboard.json";
+pub(crate) const BOUND_GRANTS: &str = "/browser-access/v2";
 
 #[derive(Deserialize, Serialize)]
 pub(crate) struct Profile {
@@ -87,7 +89,7 @@ impl Profile {
 
     // Confirm who is listening before opening Firefox or offering a code.
     // Nothing from the browser access file is sent during this check.
-    pub async fn wait_ready(&self) -> Result<()> {
+    pub async fn wait_ready(&self, issuing_code: bool) -> Result<()> {
         let cert = self.certificate()?;
         let mut roots = RootCertStore::empty();
         roots.add(cert.clone())?;
@@ -100,12 +102,15 @@ impl Profile {
             loop {
                 match TcpStream::connect(address).await {
                     Ok(socket) => {
-                        let stream = tls.connect(address.ip().into(), socket).await?;
+                        let mut stream = tls.connect(address.ip().into(), socket).await?;
                         let peer = stream.get_ref().1.peer_certificates().unwrap_or_default();
                         ensure!(
                             peer.first() == Some(&cert),
                             "unexpected dashboard certificate"
                         );
+                        if issuing_code {
+                            check_browser_access(&mut stream, address).await?;
+                        }
                         return Ok(());
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => {
@@ -119,6 +124,25 @@ impl Profile {
             .await
             .context("dashboard startup timed out")?
     }
+}
+
+// An older job can still hold the same certificate after a failed upgrade.
+// Don't replace grants it can still read until it understands the new format.
+async fn check_browser_access(
+    stream: &mut tokio_rustls::client::TlsStream<TcpStream>,
+    address: SocketAddr,
+) -> Result<()> {
+    let probe =
+        format!("HEAD {BOUND_GRANTS} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n");
+    stream.write_all(probe.as_bytes()).await?;
+    const EXPECTED: &[u8] = b"HTTP/1.1 204 ";
+    let mut status = [0; EXPECTED.len()];
+    stream.read_exact(&mut status).await?;
+    ensure!(
+        status == EXPECTED,
+        "dashboard needs a browser access update"
+    );
+    Ok(())
 }
 
 pub fn enabled(state: &Path) -> Result<bool> {
@@ -173,7 +197,7 @@ pub(super) fn activate(manager: &Manager) -> Result<()> {
     write_file(&manager.path, &manager.definition)?;
     manager
         .activate()
-        .context("could not start dashboard, rerun 'synanc ui --pin'")
+        .context("could not start dashboard, rerun 'synanc install'")
 }
 
 pub fn disable(state: &Path) -> Result<()> {
