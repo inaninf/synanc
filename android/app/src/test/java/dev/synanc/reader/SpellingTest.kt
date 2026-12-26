@@ -71,6 +71,23 @@ class SpellingTest {
         }
     }
 
+    @Test fun migrationRecognizesTheIndexedOriginalAfterACaseChange() = onCard { card ->
+        val original = "Book?"
+        val bytes = "story".toByteArray()
+        card.openIndex { destination ->
+            Files.write(destination.root.resolve(original), bytes)
+            destination.records.record(book(original, bytes))
+        }
+        card.openIndex { destination ->
+            val request = Manifest("library", listOf(book("book?", bytes)), emptySet())
+            val counts = destination.synchronize(request, false, { error("unexpected download") }, {}, {})
+            assertEquals(Counts(moved = 1), counts)
+            assertFalse(Files.exists(destination.root.resolve(original)))
+            assertEquals("story", destination.root.resolve("book\uff1f").readText())
+            assertEquals(setOf("book\uff1f"), destination.records.entries().keys)
+        }
+    }
+
     @Test fun retryAndRollbackAfterCaseOnlyRenames() {
         for (interruptFirst in listOf(false, true)) for (rollback in listOf(false, true)) {
             onCard { card ->

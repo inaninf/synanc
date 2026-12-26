@@ -154,6 +154,17 @@ class ReaderNamesTest {
         assertEquals(mapOf(source to "one", local to "one"), readerFiles(root))
     }
 
+    @Test fun recheckingAMissingTranslationReusesAnIdenticalOriginal() {
+        val files = mapOf(source to "story")
+        sync(files)
+        Files.createDirectories(root.resolve(source).parent)
+        Files.move(root.resolve(local), root.resolve(source))
+        assertEquals(Counts(moved = 1), sync(files, recheck = true))
+        assertTrue(downloads.isEmpty())
+        assertEquals(mapOf(local to "story"), readerFiles(root))
+        assertEquals(Counts(), sync(files))
+    }
+
     @Test fun interruptedDownloadDoesNotClaimTheOriginalBeforeTheMove() {
         put(source, "one")
         val names = listOf(source, "second")

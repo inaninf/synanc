@@ -240,13 +240,15 @@ private class InstallPlan(private val destination: Destination, private val path
     fun pathsToCheck(books: List<Book>, indexed: Set<String>) =
         books.filter { it.path !in indexed && !planned(it.path) }
 
-    fun migrationCandidates(indexed: Set<String>): Map<String, Book> {
+    fun migrationCandidates(indexed: Map<String, String>, verifyAll: Boolean): Map<String, Book> {
         if (paths.originalByLocalPath.isEmpty()) return emptyMap()
-        val owned = indexed.mapTo(HashSet(), paths.key)
+        val owned = indexed.keys.mapTo(HashSet(), paths.key)
         return paths.originalByLocalPath.filter { (local, original) ->
+            // A recheck or an edition change can discover a missing destination.
+            if (!verifyAll && indexed[local] == original.sha256) return@filter false
             val name = paths.key(original.path)
             val reserved = name in owned || name in creations
-            local !in indexed && name !in paths.ignored && (original.path in indexed || !reserved)
+            name !in paths.ignored && (original.path in indexed || !reserved)
         }
     }
 
@@ -501,8 +503,9 @@ private fun Destination.reconcileSpellings(
     plan: InstallPlan,
     checkRunning: () -> Unit,
 ) {
+    val originalNames = paths.originalByLocalPath.values.associate { paths.key(it.path) to it.path }
     for ((key, spellings) in indexed.keys.groupBy(paths.key)) {
-        val requested = paths.files[key]
+        val requested = paths.files[key] ?: originalNames[key]
         if (spellings.size == 1 && (requested == null || requested == spellings.single())) continue
         checkRunning()
 
@@ -634,7 +637,7 @@ internal fun Destination.synchronize(
     // Each old path outside the manifest will be handled once, either by a move or by
     // cleanup. Discovering which during verification leaves the overall total unchanged.
     val checks = plan.pathsToCheck(paths.books, unmatched.keys)
-    val migrationCandidates = plan.migrationCandidates(unmatched.keys)
+    val migrationCandidates = plan.migrationCandidates(unmatched, verifyAll)
     val unindexed = migrationCandidates.values.count { it.path !in unmatched }
     val filesToSync = paths.books.count { verifyAll || unmatched[it.path] != it.sha256 }
     val oldPaths = unmatched.size - paths.books.count { it.path in unmatched }
