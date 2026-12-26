@@ -66,14 +66,23 @@ pub fn offer(state: &Path) -> Result<String> {
 
 pub fn redeem(state: &Path, code: &[u8]) -> Result<Option<String>> {
     let _lock = management_lock(state)?;
+    redeem_at(state, code, now()?)
+}
+
+fn redeem_at(state: &Path, code: &[u8], current: u64) -> Result<Option<String>> {
     let mut access = Access::read(state)?;
     let Some(offer) = access.offer.take() else {
         return Ok(None);
     };
-    let expired = now()?
+    let expired = current
         .checked_sub(offer.issued)
         .is_none_or(|age| age >= LIFETIME);
-    if expired || !bool::from(offer.digest.ct_eq(&Sha256::digest(code))) {
+    if expired {
+        // A later clock correction must not revive an expired offer.
+        access.save(state)?;
+        return Ok(None);
+    }
+    if !bool::from(offer.digest.ct_eq(&Sha256::digest(code))) {
         return Ok(None);
     }
     let token = generate()?;
@@ -101,17 +110,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_offer_expires_and_cannot_survive_a_clock_rollback() -> Result<()> {
+    fn rejected_expired_offers_stay_expired_after_a_clock_correction() -> Result<()> {
         let state = tempfile::Builder::new()
             .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
             .tempdir()?;
         let state = state.path();
-        for issued in [now()? - LIFETIME, now()? + LIFETIME] {
+        let original = offer(state)?;
+        let token = redeem(state, original.as_bytes())?.unwrap();
+        for offset in [LIFETIME as i64, -1] {
             let code = offer(state)?;
-            let mut access = Access::read(state)?;
-            access.offer.as_mut().unwrap().issued = issued;
-            access.save(state)?;
-            assert!(redeem(state, code.as_bytes())?.is_none());
+            let issued = Access::read(state)?.offer.unwrap().issued;
+            let invalid_time = issued.checked_add_signed(offset).unwrap();
+            assert!(redeem_at(state, code.as_bytes(), invalid_time)?.is_none());
+            assert!(redeem_at(state, code.as_bytes(), issued + 1)?.is_none());
+            assert!(authorized(state, token.as_bytes())?);
         }
         Ok(())
     }
