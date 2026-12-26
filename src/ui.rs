@@ -157,6 +157,8 @@ impl Dashboard {
                 "/style.css" => ("text/css", include_str!("ui/style.css")),
                 "/app.js" => ("text/javascript", include_str!("ui/app.js")),
                 "/books.svg" => ("image/svg+xml", include_str!("ui/books.svg")),
+                "/favicon.svg" => ("image/svg+xml", include_str!("ui/favicon.svg")),
+                "/pinned.svg" => ("image/svg+xml", include_str!("ui/pinned.svg")),
                 _ => return error(StatusCode::NOT_FOUND),
             };
             return full(StatusCode::OK, data, mime);

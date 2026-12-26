@@ -179,6 +179,14 @@ def check():
     browser = Firefox()
     browser.command("Navigate", url=link)
     browser.wait("el('state').textContent === 'Not ready'")
+    for rel in ("icon", "mask-icon"):
+        assert browser.js(f"""
+            const link = document.querySelector('link[rel="{rel}"]');
+            if (!link) return false;
+            const icon = new Image();
+            icon.src = link.href;
+            return icon.decode().then(() => true, () => false);
+        """), f"Cannot load dashboard {rel}"
     browser.click("start")
     browser.wait("el('notice').textContent.startsWith('Start requested')")
     commands = Path("commands")
