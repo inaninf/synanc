@@ -1,4 +1,4 @@
-use super::BINARY;
+use super::{BINARY, write_file};
 use anyhow::{Context, Result, ensure};
 use std::env;
 use std::fs;
@@ -7,13 +7,18 @@ use std::process::Command;
 
 pub(super) struct Manager {
     pub path: PathBuf,
-    pub definition: Vec<u8>,
+    definition: Vec<u8>,
     kind: Supervisor,
 }
 
 enum Supervisor {
     #[cfg(any(test, target_os = "macos"))]
-    Launchd { domain: String, target: String },
+    Launchd {
+        domain: String,
+        target: String,
+        executable: PathBuf,
+        legacy_definition: Vec<u8>,
+    },
     #[cfg(any(test, target_os = "linux"))]
     Systemd { unit: &'static str },
 }
@@ -48,6 +53,24 @@ fn systemctl() -> Command {
     command
 }
 
+#[cfg(any(test, target_os = "macos"))]
+fn check_new_name(executable: &Path) -> Result<()> {
+    use std::os::unix::fs::MetadataExt;
+
+    let alias = match executable.symlink_metadata() {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    let server = executable.with_file_name(BINARY).symlink_metadata();
+    ensure!(
+        alias.is_file() && server.is_ok_and(|s| (s.dev(), s.ino()) == (alias.dev(), alias.ino())),
+        "refusing to replace {}",
+        executable.display()
+    );
+    Ok(())
+}
+
 impl Manager {
     pub fn new(state: &Path, job: Job) -> Result<Self> {
         let home = PathBuf::from(env::var_os("HOME").context("missing HOME for user service")?);
@@ -68,15 +91,16 @@ impl Manager {
     #[cfg(any(test, target_os = "macos"))]
     fn launchd(home: &Path, state: &Path, job: Job) -> Result<Self> {
         ensure!(state.to_str().is_some(), "service path must be UTF-8");
-        let (label, log) = match job {
-            Job::Reader => ("dev.synanc.server", "service.log"),
-            Job::Dashboard => ("dev.synanc.dashboard", "dashboard.log"),
+        let (label, name, log) = match job {
+            Job::Reader => ("dev.synanc.server", "synanc server", "service.log"),
+            Job::Dashboard => ("dev.synanc.dashboard", "synanc dashboard", "dashboard.log"),
         };
+        let executable = state.join(name);
         let domain = format!("gui/{}", rustix::process::getuid().as_raw());
         let target = format!("{domain}/{label}");
-        let job = serde_json::json!({
+        let mut job = serde_json::json!({
             "Label": label,
-            "ProgramArguments": [state.join(BINARY), job.command(), state],
+            "ProgramArguments": [executable, job.command(), state],
             "RunAtLoad": true,
             "KeepAlive": true,
             "ThrottleInterval": 15,
@@ -85,12 +109,22 @@ impl Manager {
         });
         let mut definition = Vec::new();
         plist::to_writer_xml(&mut definition, &job)?;
+        // Earlier installations used the same executable name for both jobs.
+        // Only accept that exact previous definition when upgrading in place.
+        job["ProgramArguments"][0] = serde_json::json!(state.join(BINARY));
+        let mut legacy_definition = Vec::new();
+        plist::to_writer_xml(&mut legacy_definition, &job)?;
         Ok(Self {
             path: home
                 .join("Library/LaunchAgents")
                 .join(format!("{label}.plist")),
             definition,
-            kind: Supervisor::Launchd { domain, target },
+            kind: Supervisor::Launchd {
+                domain,
+                target,
+                executable,
+                legacy_definition,
+            },
         })
     }
 
@@ -129,17 +163,65 @@ impl Manager {
     }
 
     pub fn check_ownership(&self, installed: bool) -> Result<()> {
-        let metadata = match self.path.symlink_metadata() {
-            Ok(metadata) => metadata,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        let foreign = || {
+            anyhow::anyhow!(
+                "refusing to replace a different service definition at {}",
+                self.path.display()
+            )
+        };
+        let existing = match self.path.symlink_metadata() {
+            Ok(metadata) if installed && metadata.is_file() => Some(fs::read(&self.path)?),
+            Ok(_) => return Err(foreign()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(e.into()),
         };
-        ensure!(
-            installed && metadata.is_file() && fs::read(&self.path)? == self.definition,
-            "refusing to replace a different service definition at {}",
-            self.path.display()
-        );
-        Ok(())
+        if existing.as_ref() == Some(&self.definition) {
+            return Ok(());
+        }
+        match &self.kind {
+            #[cfg(any(test, target_os = "macos"))]
+            Supervisor::Launchd {
+                executable,
+                legacy_definition,
+                ..
+            } => {
+                if existing
+                    .as_ref()
+                    .is_some_and(|bytes| bytes != legacy_definition)
+                {
+                    return Err(foreign());
+                }
+                // An old or missing plist doesn't establish ownership of the
+                // new name. A retry may already have created the hard link.
+                check_new_name(executable)
+            }
+            #[cfg(any(test, target_os = "linux"))]
+            Supervisor::Systemd { .. } => {
+                if existing.is_none() {
+                    Ok(())
+                } else {
+                    Err(foreign())
+                }
+            }
+        }
+    }
+
+    pub fn write_definition(&self) -> Result<()> {
+        match &self.kind {
+            #[cfg(any(test, target_os = "macos"))]
+            Supervisor::Launchd { executable, .. } => {
+                // System Settings uses the executable's filename. Refresh the hard
+                // link atomically because each install replaces the server inode.
+                let state = executable.parent().context("missing service directory")?;
+                let staging = tempfile::tempdir_in(state)?;
+                let next = staging.path().join(BINARY);
+                fs::hard_link(state.join(BINARY), &next)?;
+                fs::rename(next, executable)?;
+            }
+            #[cfg(any(test, target_os = "linux"))]
+            Supervisor::Systemd { .. } => {}
+        }
+        write_file(&self.path, &self.definition)
     }
 
     // Reissuing a browser code should also repair a failed enable, without
@@ -172,7 +254,7 @@ impl Manager {
     pub fn start(&self) -> Result<()> {
         match &self.kind {
             #[cfg(any(test, target_os = "macos"))]
-            Supervisor::Launchd { domain, target } => {
+            Supervisor::Launchd { domain, target, .. } => {
                 if !Self::loaded(target)? {
                     run(Command::new("launchctl")
                         .args(["bootstrap", domain])
@@ -214,13 +296,29 @@ impl Manager {
         }
     }
 
-    pub fn disable(&self) -> Result<()> {
+    pub fn remove(&self) -> Result<()> {
+        let registered = self.path.try_exists()?;
         match &self.kind {
             #[cfg(any(test, target_os = "macos"))]
-            Supervisor::Launchd { .. } => self.stop(),
+            Supervisor::Launchd { executable, .. } => {
+                if registered {
+                    self.stop()?;
+                }
+                if executable.try_exists()? {
+                    fs::remove_file(executable)?;
+                }
+            }
             #[cfg(any(test, target_os = "linux"))]
-            Supervisor::Systemd { unit } => run(systemctl().args(["disable", "--now", unit])),
+            Supervisor::Systemd { unit } => {
+                if registered {
+                    run(systemctl().args(["disable", "--now", unit]))?;
+                }
+            }
         }
+        if registered {
+            fs::remove_file(&self.path)?;
+        }
+        Ok(())
     }
 
     pub fn reload(&self) -> Result<()> {
@@ -266,7 +364,7 @@ mod tests {
         assert_eq!(
             args,
             [
-                state.join("server").to_str().unwrap(),
+                state.join("synanc server").to_str().unwrap(),
                 "run-service",
                 state.to_str().unwrap()
             ]
@@ -295,6 +393,7 @@ mod tests {
         );
         assert_eq!(fields["Label"].as_string(), Some("dev.synanc.dashboard"));
         let args = fields["ProgramArguments"].as_array().unwrap();
+        assert_eq!(args[0].as_string(), state.join("synanc dashboard").to_str());
         assert_eq!(args[1].as_string(), Some("run-dashboard"));
         assert_eq!(args[2].as_string(), state.to_str());
         assert_eq!(
@@ -312,6 +411,57 @@ mod tests {
         assert!(unit.contains(
             r#""/Users/Books & Notes/private/server" run-dashboard "/Users/Books & Notes/private""#
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn launch_agents_upgrade_in_place_and_follow_binary_replacements() -> Result<()> {
+        use std::os::unix::fs::MetadataExt;
+
+        let home = tempfile::tempdir()?;
+        let state = home.path().join("Library/Application Support/synanc");
+        fs::create_dir_all(&state)?;
+        let binary = state.join("server");
+        fs::write(&binary, "first")?;
+        let jobs = [
+            (Job::Reader, "synanc server"),
+            (Job::Dashboard, "synanc dashboard"),
+        ];
+        for (job, name) in jobs {
+            let manager = Manager::launchd(home.path(), &state, job)?;
+            // Recreate the prior release's plist at the same path.
+            let xml = std::str::from_utf8(&manager.definition)?;
+            let legacy = xml.replace(&format!("/{name}</string>"), "/server</string>");
+            assert_ne!(legacy, xml);
+            write_file(&manager.path, legacy.as_bytes())?;
+            assert!(manager.check_ownership(false).is_err());
+            manager.check_ownership(true)?;
+            let alias = state.join(name);
+            fs::write(&alias, "unrelated")?;
+            assert!(manager.check_ownership(true).is_err());
+            assert_eq!(fs::read_to_string(&alias)?, "unrelated");
+            fs::remove_file(&alias)?;
+
+            // A previous attempt stopped after creating the link.
+            fs::hard_link(&binary, &alias)?;
+            manager.check_ownership(true)?;
+            manager.write_definition()?;
+            assert_eq!(fs::read(&manager.path)?, manager.definition);
+        }
+
+        write_file(&binary, b"second")?;
+        for (job, name) in jobs {
+            let manager = Manager::launchd(home.path(), &state, job)?;
+            manager.check_ownership(true)?;
+            manager.write_definition()?;
+            let alias = state.join(name);
+            assert_eq!(alias.symlink_metadata()?.ino(), binary.metadata()?.ino());
+            assert_eq!(fs::read_to_string(alias)?, "second");
+        }
+        assert_eq!(
+            fs::read_dir(home.path().join("Library/LaunchAgents"))?.count(),
+            2
+        );
         Ok(())
     }
 

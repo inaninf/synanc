@@ -213,7 +213,11 @@ pub fn install(library: Option<PathBuf>, listen: Option<SocketAddr>) -> Result<(
     next.as_file().sync_all()?;
     write_file(&state.join(CONFIG), &json)?;
     next.persist(&binary)?;
-    write_file(&manager.path, &manager.definition)?;
+    manager.write_definition()?;
+    // Keep both executable names current even if the first restart fails.
+    if let Some(dashboard) = &dashboard {
+        dashboard.write_definition()?;
+    }
     manager
         .activate()
         .context("service files saved, rerun synanc install to retry activation")?;
@@ -295,8 +299,8 @@ pub fn uninstall() -> Result<()> {
     let (manager, _lock) = installed(&state)?;
     let _session = pairing::session_lock(&state)?;
     dashboard::disable(&state)?;
-    manager.disable()?;
-    for path in [manager.path.clone(), state.join(BINARY), state.join(CONFIG)] {
+    manager.remove()?;
+    for path in [state.join(BINARY), state.join(CONFIG)] {
         if path.try_exists()? {
             fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
         }

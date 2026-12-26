@@ -83,7 +83,12 @@ impl Fixture {
     }
 
     fn start_installed(&self) -> Result<Running> {
-        let child = Command::new(self.state().join("server"))
+        let program = if cfg!(target_os = "macos") {
+            "synanc server"
+        } else {
+            "server"
+        };
+        let child = Command::new(self.state().join(program))
             .arg("run-service")
             .arg(self.state())
             .env_clear()

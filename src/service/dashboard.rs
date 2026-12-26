@@ -163,6 +163,7 @@ pub fn enable(state: &Path) -> Result<Profile> {
     if existing && manager.path.try_exists()? {
         manager.ensure_enabled()?;
     } else {
+        manager.write_definition()?;
         activate(&manager)?;
     }
     Ok(profile)
@@ -194,7 +195,6 @@ pub(super) fn prepare_update(state: &Path, listen: SocketAddr) -> Result<Option<
 }
 
 pub(super) fn activate(manager: &Manager) -> Result<()> {
-    write_file(&manager.path, &manager.definition)?;
     manager
         .activate()
         .context("could not start dashboard, rerun 'synanc install'")
@@ -210,10 +210,7 @@ pub fn disable(state: &Path) -> Result<()> {
         return Ok(());
     }
     manager.check_ownership(true)?;
-    if manager.path.try_exists()? {
-        manager.disable()?;
-        fs::remove_file(&manager.path)?;
-    }
+    manager.remove()?;
     manager.reload()?;
     if profile {
         fs::remove_file(state.join(PROFILE))?;

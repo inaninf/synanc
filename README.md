@@ -21,6 +21,10 @@ The first install reads every book once. It saves a private copy of the server a
 at login using a macOS LaunchAgent or a Linux systemd user service. Wait for **Ready** in
 the dashboard or `synanc status` before pairing.
 
+On macOS, **Login Items** can show two background jobs. `synanc server` serves the
+library. `synanc dashboard` keeps the [pinned dashboard](#pin-the-dashboard-in-firefox)
+available even when the book server is stopped. Updates reuse the same jobs.
+
 The installed server listens on **all IPv4 interfaces** on port 8787, including when you change
 networks. Anyone who can reach the port can attempt a TLS handshake. To bind to one address,
 add `--listen 192.168.1.10:8787` to `synanc install`. That address must be available at startup.

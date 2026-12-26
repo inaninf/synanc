@@ -278,6 +278,15 @@ fn dashboard_survives_updates_and_refuses_another_listener() -> Result<()> {
     fake.join().unwrap()?;
 
     fixture.success(&["install"])?;
+    if cfg!(target_os = "macos") {
+        let state = fixture.state();
+        for name in ["synanc server", "synanc dashboard"] {
+            assert_eq!(
+                state.join(name).metadata()?.ino(),
+                state.join("server").metadata()?.ino()
+            );
+        }
+    }
     let ui = Pinned::launch(&fixture)?;
     assert_eq!(url, fixture.success(&["ui", "--no-open"])?);
     ui.post("status", token, 200)?;
@@ -293,6 +302,7 @@ fn dashboard_survives_updates_and_refuses_another_listener() -> Result<()> {
     assert!(commands.matches(restarts).count() >= 2);
     fixture.success(&["ui", "--unpin"])?;
     assert!(!job(&fixture).exists());
+    assert!(!fixture.state().join("synanc dashboard").exists());
     assert!(!fixture.state().join("dashboard.json").exists());
     ui.post("status", token, 401)?;
     assert!(fixture.state().join("service.json").exists());
@@ -300,9 +310,25 @@ fn dashboard_survives_updates_and_refuses_another_listener() -> Result<()> {
     let (ui, _) = Pinned::setup(&fixture)?;
     fixture.success(&["uninstall"])?;
     assert!(!job(&fixture).exists());
+    assert!(!fixture.state().join("synanc server").exists());
+    assert!(!fixture.state().join("synanc dashboard").exists());
     assert!(!fixture.state().join("dashboard-access.json").exists());
     assert!(!fixture.state().join("dashboard.json").exists());
     drop(ui);
+    Ok(())
+}
+
+#[test]
+fn a_missing_login_job_does_not_leave_a_stale_dashboard_executable() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.success(&["install", "Reader's books & notes"])?;
+    let (ui, _) = Pinned::setup(&fixture)?;
+    drop(ui);
+    fs::remove_file(job(&fixture))?;
+    fixture.success(&["ui", "--unpin"])?;
+    assert!(!fixture.state().join("synanc dashboard").exists());
+    fixture.success(&["install"])?;
+    Pinned::setup(&fixture)?;
     Ok(())
 }
 
