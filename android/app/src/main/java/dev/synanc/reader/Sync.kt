@@ -2,7 +2,9 @@ package dev.synanc.reader
 
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.file.FileSystemException
 import java.nio.file.Files
+import java.nio.file.InvalidPathException
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.NoSuchFileException
 import java.nio.file.Path
@@ -118,6 +120,19 @@ private fun Destination.bookPath(path: String, createParents: Boolean = false): 
 private fun Destination.resolveBook(path: String, createParents: Boolean = false): Path =
     requireNotNull(bookPath(path, createParents)) { "Expected a directory above ${root.resolve(path)}" }
 
+// Some volumes reject even a lookup using the original spelling. Only probe
+// this exact name. Errors reading an actual book still abort verification.
+private fun Destination.originalCopy(book: Book): Path? {
+    return try {
+        val path = bookPath(book.path) ?: return null
+        path.takeIf { attributes(it)?.isRegularFile == true }
+    } catch (_: FileSystemException) {
+        null
+    } catch (_: InvalidPathException) {
+        null
+    }
+}
+
 internal fun hex(bytes: ByteArray): String {
     val digits = "0123456789abcdef"
     return buildString(bytes.size * 2) {
@@ -201,6 +216,15 @@ private class InstallPlan(private val destination: Destination, private val path
 
     fun pathsToCheck(books: List<Book>, indexed: Set<String>) =
         books.filter { it.path !in indexed && !planned(it.path) }
+
+    fun unownedOriginals(indexed: Set<String>): Map<String, Book> {
+        if (paths.originals.isEmpty()) return emptyMap()
+        val owned = indexed.mapTo(HashSet(), paths.key)
+        return paths.originals.filter { (local, original) ->
+            val name = paths.key(original.path)
+            local !in indexed && name !in owned && name !in creations && name !in paths.ignored
+        }
+    }
 
     fun prepare(
         candidates: List<Book>,
@@ -579,9 +603,10 @@ internal fun Destination.synchronize(
     // Each old path outside the manifest will be handled once, either by a move or by
     // cleanup. Discovering which during verification leaves the overall total unchanged.
     val checks = plan.pathsToCheck(paths.books, unmatched.keys)
+    val originals = plan.unownedOriginals(unmatched.keys)
     val filesToSync = paths.books.count { verifyAll || unmatched[it.path] != it.sha256 }
     val oldPaths = unmatched.size - paths.books.count { it.path in unmatched }
-    val totalWork = checks.size.toLong() + filesToSync + oldPaths
+    val totalWork = checks.size.toLong() + filesToSync + oldPaths + originals.size
     var started = 0L
     fun begin(phase: SyncPhase, position: Int, total: Int, path: String, size: Long = 0) {
         // Only preceding items are complete. A read followed by a download is still one item.
@@ -605,6 +630,16 @@ internal fun Destination.synchronize(
         val target = resolveBook(book.path, createParents = true)
         val attrs = attributes(target)
         val mode = plan.authorize(book.path, indexedDigest, target, attrs)
+        val candidate = originals[book.path]
+        if (candidate != null) {
+            val source = if (mode == InstallMode.CREATE) originalCopy(candidate) else null
+            if (source != null && verified(source, candidate)) {
+                moves.add(PendingMove(candidate.path, book))
+                continue
+            }
+            // No move to report later. The original was handled with this file.
+            started++
+        }
         if (verified(target, book, attrs)) {
             if (!indexMatches) {
                 records.record(book)
@@ -654,7 +689,16 @@ internal fun Destination.synchronize(
         checkRunning()
         begin(SyncPhase.MOVES, index + 1, moves.size, move.book.path, move.book.size)
         check(attributes(moving) == null) { "Unexpected file in staging: $moving" }
-        records.pending = move
+        if (move.from in unmatched) {
+            records.pending = move
+        } else {
+            // Adopt a verified original only with its move intent. Recovery will
+            // recheck the source if the operation stops before staging.
+            records.transaction {
+                records.record(move.book.copy(path = move.from))
+                records.pending = move
+            }
+        }
         val source = resolveBook(move.from)
         val target = resolveBook(move.book.path)
         requireVacant(target)

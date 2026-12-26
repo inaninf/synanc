@@ -176,6 +176,67 @@ class IndexTest {
         }
     }
 
+    @Test fun upgradeAfterRejectedRenameSkipsAdoptedFilesAndRetriesWithTheTranslatedName() {
+        val adopted = book("first.epub", "first".toByteArray())
+        val source = book("Shelf:/Book:.epub", "last".toByteArray())
+        val local = "Shelf\uff1a/Book\uff1a.epub"
+        val context = RuntimeEnvironment.getApplication()
+        Index(context).use { index ->
+            val dest = index.bind(volume, "Books", "lib")
+            Files.write(dest.root.resolve(adopted.path), "first".toByteArray())
+            dest.records.record(adopted)
+            dest.records.planCreations(listOf(source.path))
+            Files.write(dest.partial, "last".toByteArray())
+            dest.records.pending = PendingAddition(source)
+        }
+        val timings = SyncTimings()
+        Index(context).use { index ->
+            val dest = index.bind(volume, "Books", "lib", timings)
+            val manifest = Manifest("lib", listOf(adopted, source), emptySet())
+            val counts = dest.synchronize(manifest, false, {
+                assertEquals(source, it)
+                "last".byteInputStream()
+            }, {}, {})
+            assertEquals(Counts(downloaded = 1), counts)
+            assertEquals(0L, timings.verifiedBytes)
+            assertEquals(setOf(adopted.path, local), dest.records.entries().keys)
+            assertNull(dest.records.pending)
+            assertTrue(dest.records.plannedCreations().isEmpty())
+            assertEquals(mapOf(adopted.path to "first", local to "last"), readerFiles(dest.root))
+        }
+        assertEquals(Counts(), sync("Books", mapOf(adopted.path to "first", source.path to "last"), "lib"))
+    }
+
+    @Test fun migrationCanResumeOnEitherSideOfTheMoveIntoStaging() {
+        val name = "What?.epub"
+        val files = mapOf(name to "one")
+        for (afterStaging in listOf(false, true)) {
+            val folder = "Books-$afterStaging"
+            val root = Files.createDirectory(volume.resolve(folder))
+            Files.write(root.resolve(name), "one".toByteArray())
+            val failure = assertThrows(IOException::class.java) {
+                sync(folder, files) { records ->
+                    object : Records by records {
+                        override fun invalidate(path: String) {
+                            if (!afterStaging) throw IOException("before staging")
+                            records.invalidate(path)
+                        }
+
+                        override fun forget(path: String) {
+                            if (afterStaging) throw IOException("after staging")
+                            records.forget(path)
+                        }
+                    }
+                }
+            }
+            assertEquals(if (afterStaging) "after staging" else "before staging", failure.message)
+            val resumed = sync(folder, files)
+            assertEquals(0, resumed.downloaded)
+            assertEquals(mapOf("What\uff1f.epub" to "one"), readerFiles(root))
+            assertEquals(Counts(), sync(folder, files))
+        }
+    }
+
     @Test fun retryRepairsTheOldEditionAfterAnInterruptedSyncAndLaptopRollback() {
         val original = mapOf("book" to "good")
         val changes = listOf(book("book", "next".toByteArray()), book("moved", "good".toByteArray()))

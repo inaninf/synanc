@@ -4,6 +4,7 @@ import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.IOException
 import java.nio.file.FileSystemException
 import java.nio.file.Files
 import kotlin.io.path.readText
@@ -103,6 +104,73 @@ class ReaderNamesTest {
         put(local, "new bytes")
         assertEquals(Counts(adopted = 1, downloaded = 1), sync(files))
         assertEquals(listOf("first"), downloads)
+    }
+
+    @Test fun movesOnlyVerifiedOriginalsAndLeavesTheirSidecarsInPlace() {
+        val note = "$source.sdr/notes"
+        val changed = "Two:.epub"
+        put(note, "annotation")
+        put(source, "one")
+        put(changed, "old")
+        val files = mapOf(source to "one", changed to "new")
+        assertEquals(Counts(moved = 1, downloaded = 1), sync(files))
+        assertEquals(listOf(changed), downloads)
+        assertEquals(mapOf(
+            note to "annotation", local to "one", changed to "old", "Two\uff1a.epub" to "new"
+        ), readerFiles(root))
+        assertEquals(Counts(), sync(files))
+        assertEquals(Counts(removed = 2), sync(emptyMap()))
+        assertEquals(mapOf(note to "annotation", changed to "old"), readerFiles(root))
+    }
+
+    @Test fun oldReservationPreventsMovingAnUnclaimedOriginalEvenWithTheRightBytes() {
+        records.planCreations(listOf(source))
+        put(source, "one")
+        assertEquals(Counts(downloaded = 1), sync(mapOf(source to "one")))
+        assertEquals(mapOf(source to "one", local to "one"), readerFiles(root))
+    }
+
+    @Test fun interruptedDownloadDoesNotClaimTheOriginalBeforeTheMove() {
+        put(source, "one")
+        val names = listOf(source, "second")
+        val files = names.map { book(it, "one".toByteArray()) }
+        assertThrows(IOException::class.java) {
+            Destination(root, stage, records).synchronize(Manifest("lib", files, emptySet()), false, {
+                assertEquals("second", it.path)
+                throw IOException("disconnected")
+            }, {}, {})
+        }
+        assertEquals(mapOf(source to "one"), readerFiles(root))
+        put(source, "new")
+        assertEquals(Counts(downloaded = 1), sync(mapOf(source to "one")))
+        assertEquals(mapOf(source to "new", local to "one"), readerFiles(root))
+    }
+
+    @Test fun changeBetweenVerificationAndMoveCannotRetireAnUnrelatedCopy() {
+        put(source, "one")
+        val files = listOf(source, "second").map { book(it, "one".toByteArray()) }
+        val events = mutableListOf<Progress>()
+        assertThrows(IllegalStateException::class.java) {
+            Destination(root, stage, records).synchronize(Manifest("lib", files, emptySet()), false, {
+                put(source, "two")
+                "one".byteInputStream()
+            }, {}, events::add)
+        }
+        assertEquals(SyncPhase.MOVES, events.last().phase)
+        assertTrue(events.all { it.overallPercent in 0..99 })
+        assertEquals(Counts(downloaded = 1), sync(mapOf(source to "one", "second" to "one")))
+        assertEquals(mapOf(source to "two", local to "one", "second" to "one"), readerFiles(root))
+    }
+
+    @Test fun olderManagedSpellingsMoveLocallyOrStayPutIfIgnored() {
+        val ignored = "Old: Book"
+        for (path in listOf(source, ignored)) {
+            put(path, "one")
+            records.record(book(path, "one".toByteArray()))
+        }
+        assertEquals(Counts(moved = 1), sync(mapOf(source to "one"), setOf(ignored)))
+        assertEquals(mapOf(local to "one", ignored to "one"), readerFiles(root))
+        assertEquals(setOf(local), records.entries().keys)
     }
 
     @Test fun checkUtf8BytesAfterTranslationBeforeStartingAnyTransfer() {
