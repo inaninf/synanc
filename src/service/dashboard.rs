@@ -46,6 +46,9 @@ impl Profile {
             key: String::from_utf8(key)?,
         };
         profile.acceptor()?;
+        // The profile and browser grants are separate files. A partial
+        // restore must not carry access over to a new HTTPS identity.
+        revoke(state)?;
         write_file(&state.join(PROFILE), &serde_json::to_vec(&profile)?)?;
         Ok(profile)
     }
@@ -174,17 +177,22 @@ pub(super) fn activate(manager: &Manager) -> Result<()> {
 }
 
 pub fn disable(state: &Path) -> Result<()> {
-    if !enabled(state)? {
+    // A running dashboard has already loaded its private key. Revoke the
+    // browser even if the profile disappeared or the job cannot be stopped.
+    revoke(state)?;
+    let manager = Manager::new(state, Job::Dashboard)?;
+    let profile = enabled(state)?;
+    if !profile && !manager.path.try_exists()? {
         return Ok(());
     }
-    let manager = Manager::new(state, Job::Dashboard)?;
     manager.check_ownership(true)?;
-    revoke(state)?;
     if manager.path.try_exists()? {
         manager.disable()?;
         fs::remove_file(&manager.path)?;
     }
     manager.reload()?;
-    fs::remove_file(state.join(PROFILE))?;
+    if profile {
+        fs::remove_file(state.join(PROFILE))?;
+    }
     Ok(())
 }

@@ -219,3 +219,38 @@ fn dashboard_survives_updates_and_refuses_another_listener() -> Result<()> {
     drop(ui);
     Ok(())
 }
+
+#[test]
+fn removing_a_dashboard_with_a_missing_profile_retires_the_live_browser() -> Result<()> {
+    for remove in [&["ui", "--unpin"][..], &["uninstall"][..]] {
+        let fixture = Fixture::new()?;
+        fixture.success(&["install", "Reader's books & notes"])?;
+        let (ui, code) = Pinned::setup(&fixture)?;
+        let access: Value = serde_json::from_str(&ui.post("authorize", &code, 200)?)?;
+        let token = access["token"].as_str().unwrap();
+        ui.post("status", token, 200)?;
+
+        // The running process has loaded its key already. Losing the file
+        // must not let that process continue accepting the browser's key.
+        fs::remove_file(fixture.state().join("dashboard.json"))?;
+        fixture.success(remove)?;
+        ui.post("status", token, 401)?;
+        assert!(!fixture.state().join("dashboard-access.json").exists());
+        assert!(!job(&fixture).exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_new_dashboard_never_inherits_a_previous_browsers_grant() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.success(&["install", "Reader's books & notes"])?;
+    let (ui, code) = Pinned::setup(&fixture)?;
+    let access: Value = serde_json::from_str(&ui.post("authorize", &code, 200)?)?;
+    drop(ui);
+    fs::remove_file(fixture.state().join("dashboard.json"))?;
+    fs::remove_file(job(&fixture))?;
+    let (replacement, _) = Pinned::setup(&fixture)?;
+    replacement.post("status", access["token"].as_str().unwrap(), 401)?;
+    Ok(())
+}
