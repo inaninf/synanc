@@ -240,12 +240,13 @@ private class InstallPlan(private val destination: Destination, private val path
     fun pathsToCheck(books: List<Book>, indexed: Set<String>) =
         books.filter { it.path !in indexed && !planned(it.path) }
 
-    fun unownedOriginals(indexed: Set<String>): Map<String, Book> {
+    fun migrationCandidates(indexed: Set<String>): Map<String, Book> {
         if (paths.originals.isEmpty()) return emptyMap()
         val owned = indexed.mapTo(HashSet(), paths.key)
         return paths.originals.filter { (local, original) ->
             val name = paths.key(original.path)
-            local !in indexed && name !in owned && name !in creations && name !in paths.ignored
+            val reserved = name in owned || name in creations
+            local !in indexed && name !in paths.ignored && (original.path in indexed || !reserved)
         }
     }
 
@@ -591,6 +592,9 @@ internal fun Destination.synchronize(
     if (recovered != null && recovered in paths.books) counts.adopted++
     val unmatched = records.entries().toMutableMap()
     if (foldCase) reconcileSpellings(unmatched, paths, plan, checkRunning)
+    // An old spelling is only a candidate for its own translation. A differing
+    // copy stays on the reader even if an older version had indexed it.
+    val preserve = paths.originals.values.mapTo(paths.ignored.toMutableSet()) { key(it.path) }
     val moveSources = HashMap<String, ArrayDeque<String>>()
     val entries = unmatched.iterator()
     for ((path, digest) in entries) {
@@ -600,7 +604,7 @@ internal fun Destination.synchronize(
         if (ambiguousEnding(path) || layoutChanged(path, name, paths)) {
             plan.releaseMissing(path)
             entries.remove()
-        } else if (name !in paths.ignored && digest.isNotEmpty()) {
+        } else if (name !in preserve && digest.isNotEmpty()) {
             moveSources.getOrPut(digest) { ArrayDeque() }.add(path)
         }
     }
@@ -626,10 +630,11 @@ internal fun Destination.synchronize(
     // Each old path outside the manifest will be handled once, either by a move or by
     // cleanup. Discovering which during verification leaves the overall total unchanged.
     val checks = plan.pathsToCheck(paths.books, unmatched.keys)
-    val originals = plan.unownedOriginals(unmatched.keys)
+    val originals = plan.migrationCandidates(unmatched.keys)
+    val unindexed = originals.values.count { it.path !in unmatched }
     val filesToSync = paths.books.count { verifyAll || unmatched[it.path] != it.sha256 }
     val oldPaths = unmatched.size - paths.books.count { it.path in unmatched }
-    val totalWork = checks.size.toLong() + filesToSync + oldPaths + originals.size
+    val totalWork = checks.size.toLong() + filesToSync + oldPaths + unindexed
     var started = 0L
     fun begin(phase: SyncPhase, position: Int, total: Int, path: String, size: Long = 0) {
         // Only preceding items are complete. A read followed by a download is still one item.
@@ -660,8 +665,9 @@ internal fun Destination.synchronize(
                 moves.add(PendingMove(candidate.path, book))
                 continue
             }
-            // No move to report later. The original was handled with this file.
-            started++
+            // Indexed originals still have a cleanup step. Otherwise this check
+            // accounts for the original in place of a later move.
+            if (candidate.path !in unmatched) started++
         }
         if (verified(target, book, attrs)) {
             if (!indexMatches) {
@@ -741,7 +747,7 @@ internal fun Destination.synchronize(
         begin(SyncPhase.CLEANUP, index + 1, unmatched.size, path)
         val name = key(path)
         if (path in missingSources) continue
-        if (name in paths.ignored) {
+        if (name in preserve) {
             records.forget(path)
         } else if (retireCopy(path, newSpelling = paths.files[name], plan = plan)) {
             counts.removed++

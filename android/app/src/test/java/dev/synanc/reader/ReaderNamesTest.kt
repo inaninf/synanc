@@ -197,6 +197,14 @@ class ReaderNamesTest {
         assertEquals(setOf(local), records.entries().keys)
     }
 
+    @Test fun migrationDoesNotRetireAnEditedOriginalFromAnOlderReader() {
+        put(source, "two")
+        records.record(book(source, "one".toByteArray()))
+        assertEquals(Counts(downloaded = 1), sync(mapOf(source to "one")))
+        assertEquals(mapOf(local to "one", source to "two"), readerFiles(root))
+        assertEquals(setOf(local), records.entries().keys)
+    }
+
     @Test fun checkUtf8BytesAfterTranslationBeforeStartingAnyTransfer() {
         val fits = ":".repeat(85)
         val tooLong = fits + "x"
