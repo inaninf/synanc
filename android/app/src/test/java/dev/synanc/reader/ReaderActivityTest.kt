@@ -2,6 +2,9 @@ package dev.synanc.reader
 
 import android.app.AppOpsManager
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -245,6 +248,30 @@ class ReaderActivityTest {
             assertTrue(activity.findViewById<TextView>(R.id.destination_summary).text.contains("unavailable"))
             assertEquals("Choose storage", activity.findViewById<TextView>(R.id.sync).text)
             assertEquals(storage.toString(), prefs.getString("volume", null))
+        }
+    }
+
+    @Config(qualifiers = "w632dp-h840dp-port-mdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun primaryActionsStayLegibleWhenTheReaderDropsTheButtonFill() {
+        Robolectric.buildActivity(MainActivity::class.java).setup().use { controller ->
+            val activity = controller.get()
+            fun checkAction(id: Int) {
+                activity.assertFitsPortrait()
+                val button = activity.findViewById<TextView>(id)
+                assertTrue(button.isShown)
+                // The Boox can omit the fill. The label must stay dark on the white page.
+                assertTrue(button.text.toString(), Color.luminance(button.currentTextColor) < 0.05f)
+                val image = Bitmap.createBitmap(button.width, button.height, Bitmap.Config.ARGB_8888)
+                image.eraseColor(Color.WHITE)
+                button.draw(Canvas(image))
+                // Sample the normal button face beside the centered text.
+                assertTrue(Color.luminance(image.getPixel(button.width / 8, button.height / 2)) > 0.7f)
+            }
+            checkAction(R.id.sync)
+            activity.tap(R.id.settings)
+            activity.tap(R.id.change_method)
+            checkAction(R.id.pair)
         }
     }
 
