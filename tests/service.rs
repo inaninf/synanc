@@ -1,5 +1,7 @@
 #[path = "service/dashboard.rs"]
 mod dashboard;
+#[path = "service/pinned.rs"]
+mod pinned;
 
 use anyhow::{Result, ensure};
 use std::fs::{self, File, Permissions};

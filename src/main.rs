@@ -79,9 +79,18 @@ enum Command {
     Status,
     /// Manage the installed service in a local browser
     Ui {
-        /// Print the private dashboard link instead of opening the browser
+        /// Print the dashboard link instead of opening the browser
         #[arg(long)]
         no_open: bool,
+        /// Enable a local HTTPS dashboard at login and authorize Firefox
+        #[arg(long, conflicts_with_all = ["unpin", "revoke"])]
+        pin: bool,
+        /// Disable the dashboard login job and forget its HTTPS identity and browser access
+        #[arg(long, conflicts_with_all = ["no_open", "revoke"])]
+        unpin: bool,
+        /// Revoke browser access and outstanding setup codes without changing reader pairing
+        #[arg(long, conflicts_with = "no_open")]
+        revoke: bool,
     },
     /// Start the installed service
     Start,
@@ -91,6 +100,8 @@ enum Command {
     Uninstall,
     #[command(hide = true)]
     RunService { state: PathBuf },
+    #[command(hide = true)]
+    RunDashboard { state: PathBuf },
     #[command(hide = true)]
     RunDiscovery {
         listen: SocketAddr,
@@ -281,7 +292,30 @@ async fn main() -> Result<()> {
             } => discovery::run(listen, pairing_port, hostname.as_deref()),
             Command::Install { library, listen } => service::install(library, listen),
             Command::Status => service::status(),
-            Command::Ui { no_open } => ui::run(no_open).await,
+            Command::Ui {
+                no_open,
+                pin,
+                unpin,
+                revoke,
+            } => {
+                let state = default_state_dir()?;
+                if unpin || revoke {
+                    let _lock = service::management_lock(&state)?;
+                    if unpin {
+                        service::dashboard::disable(&state)?;
+                        println!("Removed the dashboard login job and browser access.");
+                    } else {
+                        service::dashboard::revoke(&state)?;
+                        println!("Revoked pinned browser access. Reader pairing is unchanged.");
+                    }
+                    Ok(())
+                } else if pin || service::dashboard::enabled(&state)? {
+                    ui::open_pinned(state, pin, no_open).await
+                } else {
+                    ui::run(no_open).await
+                }
+            }
+            Command::RunDashboard { state } => ui::run_pinned(state).await,
             Command::Start => {
                 service::start()?;
                 println!("Start requested. Check readiness with 'synanc status'.");

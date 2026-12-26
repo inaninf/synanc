@@ -2,13 +2,16 @@ const byId = id => document.getElementById(id);
 const pairing = byId("pairing");
 const keys = ["added", "changed", "missing"];
 const pageSize = 8;
-let key = location.hash.slice(1);
+const pinned = location.protocol === "https:";
+const browserKey = "synanc-browser";
+let key = pinned ? null : location.hash.slice(1);
 history.replaceState(null, "", "/");
 try {
-    if (key) sessionStorage.setItem("session", key);
+    if (pinned) key = localStorage.getItem(browserKey);
+    else if (key) sessionStorage.setItem("session", key);
     else key = sessionStorage.getItem("session");
 } catch {
-    // A browser with storage disabled can still use the original link.
+    // A temporary dashboard can still use its original link.
 }
 
 let server = null;
@@ -22,23 +25,40 @@ let scanning = false;
 let expires = 0;
 // Only the page that opened the code should keep it alive or cancel it.
 let pairingId = null;
-let cancelling = false;
+let revisionSeen;
 
 function message(id, text = "") {
     byId(id).textContent = text;
     byId(id).hidden = !text;
 }
 
-async function api(action, options = {}) {
+async function api(action, options = {}, credential = key) {
+    const enrolling = action === "authorize";
+    if (pinned && !enrolling && localStorage.getItem(browserKey) !== credential) {
+        location.reload();
+        throw new Error("Browser access changed.");
+    }
     const response = await fetch("/api/" + action, {
         method: "POST",
-        headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
+        headers: { Authorization: "Bearer " + credential, "Content-Type": "application/json" },
         credentials: "omit",
         redirect: "error",
         ...options
     }).catch(() => {
+        if (pinned) {
+            if (enrolling) throw new Error("Cannot reach the dashboard. Check the address in Terminal.");
+            if (action === "status") throw new Error("Waiting for the local dashboard. Retrying automatically.");
+            throw new Error("Connection lost. Check the result before trying again.");
+        }
         throw new Error("Lost contact with the dashboard. Open synanc again to reconnect.");
     });
+    if (pinned && response.status === 401) {
+        if (enrolling) throw new Error("Code invalid or expired. Run synanc ui --pin --no-open for a new code.");
+        if (localStorage.getItem(browserKey) === credential) localStorage.removeItem(browserKey);
+        location.reload();
+        throw new Error("Browser access revoked.");
+    }
+    if (response.status === 503) throw new Error("Dashboard busy. Try again in a moment.");
     if ([401, 403].includes(response.status)) throw new Error("Open synanc again for a fresh link.");
     if (response.status === 413) throw new Error("Edit files over 256 KiB in a text editor.");
     if (response.status === 408) throw new Error("The request timed out. Try again.");
@@ -161,7 +181,6 @@ function showPairing(session) {
         if (!pairing.open) pairing.showModal();
     } else {
         pairingId = null;
-        cancelling = false;
         pairing.close();
         byId("digits").textContent = "";
         if (session?.sent) message("notice", "Credentials sent. Finish setup on the reader.");
@@ -185,7 +204,7 @@ async function poll() {
     polling = true;
     try {
         if (pairingId) {
-            const result = await api(cancelling ? "cancel" : "pair-status", {
+            const result = await api("pair-status", {
                 body: JSON.stringify(pairingId)
             });
             if (before === generation) showPairing(result);
@@ -193,7 +212,13 @@ async function poll() {
         }
         const data = await api("status");
         if (before === generation) {
-            if (!server) message("error");
+            if (pinned && revisionSeen && revisionSeen !== data.dashboard &&
+                !document.querySelector("dialog[open]") && !scanning && byId("recovery").hidden) {
+                location.reload();
+                return;
+            }
+            revisionSeen ??= data.dashboard;
+            message("connection");
             showStatus(data);
         }
     } catch (error) {
@@ -202,7 +227,7 @@ async function poll() {
                 message("pair-error", error.message);
                 return;
             }
-            message("error", error.message);
+            message("connection", error.message);
             byId("state").textContent = "Unknown";
             showProgress(null);
             byId("state").classList.remove("ready");
@@ -223,13 +248,15 @@ async function act(action) {
     message("pair-error");
     refreshButtons();
     try {
-        if (action === "cancel") cancelling = true;
         const result = await api(action, action === "cancel" ? { body: JSON.stringify(pairingId) } : {});
         if (action === "pair" || action === "cancel") showPairing(result);
         if (action === "start") message("notice", "Start requested. The service checks the library at startup.");
         if (action === "stop") message("notice", "Stop requested. The service starts again at login.");
         if (action === "revoke") message("notice", "Access revoked. Pair each reader you still use.");
     } catch (error) {
+        // Never retry an action after a lost reply. Dropping the code also
+        // stops renewing its short server lease if cancellation didn't arrive.
+        if (action === "cancel") showPairing(null);
         message(pairing.open ? "pair-error" : "error", error.message);
     } finally {
         working = false;
@@ -424,13 +451,59 @@ byId("help").onclick = () => byId("guide").showModal();
 byId("done").onclick = () => byId("guide").close();
 window.addEventListener("pagehide", () => {
     if (pairingId) {
-        cancelling = true;
         api("cancel", { body: JSON.stringify(pairingId), keepalive: true }).catch(() => {});
     }
 });
-if (!key) {
+async function rememberBrowser() {
+    const input = byId("browser-code");
+    const code = input.value.trim();
+    if (!/^[A-Za-z0-9_-]{43}$/.test(code)) {
+        message("access-error", "Paste the whole browser code from Terminal.");
+        input.focus();
+        return;
+    }
+    byId("remember").disabled = input.disabled = true;
+    message("access-error");
+    try {
+        const { token } = await api("authorize", {}, code);
+        try {
+            localStorage.setItem(browserKey, token);
+        } catch {
+            throw new Error("Allow site storage in Firefox, then request a new browser code.");
+        }
+        input.value = "";
+        location.reload();
+    } catch (error) {
+        message("access-error", error.message);
+        byId("remember").disabled = input.disabled = false;
+        input.select();
+    }
+}
+
+if (pinned) {
+    byId("session-info").hidden = true;
+    byId("pin-info").hidden = false;
+    window.addEventListener("storage", event => {
+        if (event.key === browserKey || event.key === null) location.reload();
+    });
+    if (!key) {
+        byId("overview").hidden = true;
+        byId("authorize").hidden = false;
+        byId("remember").onclick = rememberBrowser;
+        byId("browser-code").onkeydown = event => {
+            if (event.key === "Enter" && !event.target.disabled) rememberBrowser();
+        };
+        byId("browser-code").focus();
+    } else {
+        const unavailable = () => message("notice",
+            "If Firefox starts before synanc, reload this tab once the dashboard is running.");
+        if (navigator.serviceWorker) navigator.serviceWorker.register("/worker.js").catch(unavailable);
+        else unavailable();
+    }
+} else if (!key) {
     message("error", "This dashboard needs a private link. Open synanc again.");
-} else {
+}
+if (key) {
     poll();
     setInterval(() => {
         if (pairing.open) {

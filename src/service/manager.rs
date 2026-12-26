@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub(super) struct Manager {
+pub(crate) struct Manager {
     pub path: PathBuf,
     pub definition: Vec<u8>,
     kind: Supervisor,
@@ -15,13 +15,23 @@ enum Supervisor {
     #[cfg(any(test, target_os = "macos"))]
     Launchd { domain: String, target: String },
     #[cfg(any(test, target_os = "linux"))]
-    Systemd,
+    Systemd { unit: &'static str },
 }
 
-#[cfg(any(test, target_os = "macos"))]
-const LABEL: &str = "dev.synanc.server";
-#[cfg(any(test, target_os = "linux"))]
-const UNIT: &str = "synanc.service";
+#[derive(Clone, Copy)]
+pub(crate) enum Job {
+    Reader,
+    Dashboard,
+}
+
+impl Job {
+    fn command(self) -> &'static str {
+        match self {
+            Self::Reader => "run-service",
+            Self::Dashboard => "run-dashboard",
+        }
+    }
+}
 
 fn run(command: &mut Command) -> Result<()> {
     let status = command
@@ -39,49 +49,53 @@ fn systemctl() -> Command {
 }
 
 impl Manager {
-    pub fn new(state: &Path) -> Result<Self> {
+    pub fn new(state: &Path, job: Job) -> Result<Self> {
         let home = PathBuf::from(env::var_os("HOME").context("missing HOME for user service")?);
         ensure!(home.is_absolute(), "HOME must be absolute");
         #[cfg(target_os = "macos")]
         {
-            Self::launchd(&home, state)
+            Self::launchd(&home, state, job)
         }
         #[cfg(target_os = "linux")]
         {
             let config = env::var_os("XDG_CONFIG_HOME")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| home.join(".config"));
-            Self::systemd(&config, state)
+            Self::systemd(&config, state, job)
         }
     }
 
     #[cfg(any(test, target_os = "macos"))]
-    fn launchd(home: &Path, state: &Path) -> Result<Self> {
+    fn launchd(home: &Path, state: &Path, job: Job) -> Result<Self> {
         ensure!(state.to_str().is_some(), "service path must be UTF-8");
+        let (label, log) = match job {
+            Job::Reader => ("dev.synanc.server", "service.log"),
+            Job::Dashboard => ("dev.synanc.dashboard", "dashboard.log"),
+        };
         let domain = format!("gui/{}", rustix::process::getuid().as_raw());
-        let target = format!("{domain}/{LABEL}");
+        let target = format!("{domain}/{label}");
         let job = serde_json::json!({
-            "Label": LABEL,
-            "ProgramArguments": [state.join(BINARY), "run-service", state],
+            "Label": label,
+            "ProgramArguments": [state.join(BINARY), job.command(), state],
             "RunAtLoad": true,
             "KeepAlive": true,
             "ThrottleInterval": 15,
             "Umask": 0o077,
-            "StandardErrorPath": state.join("service.log"),
+            "StandardErrorPath": state.join(log),
         });
         let mut definition = Vec::new();
         plist::to_writer_xml(&mut definition, &job)?;
         Ok(Self {
             path: home
                 .join("Library/LaunchAgents")
-                .join(format!("{LABEL}.plist")),
+                .join(format!("{label}.plist")),
             definition,
             kind: Supervisor::Launchd { domain, target },
         })
     }
 
     #[cfg(any(test, target_os = "linux"))]
-    fn systemd(config: &Path, state: &Path) -> Result<Self> {
+    fn systemd(config: &Path, state: &Path, job: Job) -> Result<Self> {
         ensure!(config.is_absolute(), "XDG_CONFIG_HOME must be absolute");
         // ':' disables environment expansion. Unit specifiers still expand.
         fn argument(path: &Path) -> Result<String> {
@@ -94,18 +108,23 @@ impl Manager {
                 .replace('"', "\\\"")
                 .replace('%', "%%"))
         }
+        let (name, description) = match job {
+            Job::Reader => ("synanc.service", "synanc book server"),
+            Job::Dashboard => ("synanc-dashboard.service", "synanc local dashboard"),
+        };
+        let command = job.command();
         let executable = argument(&state.join(BINARY))?;
         let state = argument(state)?;
         let unit = format!(
-            "[Unit]\nDescription=synanc book server\n\n\
-             [Service]\nType=exec\nExecStart=:\"{executable}\" run-service \"{state}\"\n\
+            "[Unit]\nDescription={description}\n\n\
+             [Service]\nType=exec\nExecStart=:\"{executable}\" {command} \"{state}\"\n\
              UMask=0077\nNoNewPrivileges=yes\nRestart=on-failure\nRestartSec=15\n\n\
              [Install]\nWantedBy=default.target\n"
         );
         Ok(Self {
-            path: config.join("systemd/user").join(UNIT),
+            path: config.join("systemd/user").join(name),
             definition: unit.into_bytes(),
-            kind: Supervisor::Systemd,
+            kind: Supervisor::Systemd { unit: name },
         })
     }
 
@@ -131,10 +150,10 @@ impl Manager {
                 self.start()
             }
             #[cfg(any(test, target_os = "linux"))]
-            Supervisor::Systemd => {
+            Supervisor::Systemd { unit } => {
                 self.reload()?;
-                run(systemctl().args(["enable", UNIT]))?;
-                run(systemctl().args(["restart", UNIT]))
+                run(systemctl().args(["enable", unit]))?;
+                run(systemctl().args(["restart", unit]))
             }
         }
     }
@@ -151,7 +170,7 @@ impl Manager {
                 run(Command::new("launchctl").args(["kickstart", target]))
             }
             #[cfg(any(test, target_os = "linux"))]
-            Supervisor::Systemd => run(systemctl().args(["start", UNIT])),
+            Supervisor::Systemd { unit } => run(systemctl().args(["start", unit])),
         }
     }
 
@@ -180,7 +199,7 @@ impl Manager {
                 Ok(())
             }
             #[cfg(any(test, target_os = "linux"))]
-            Supervisor::Systemd => run(systemctl().args(["stop", UNIT])),
+            Supervisor::Systemd { unit } => run(systemctl().args(["stop", unit])),
         }
     }
 
@@ -189,13 +208,13 @@ impl Manager {
             #[cfg(any(test, target_os = "macos"))]
             Supervisor::Launchd { .. } => self.stop(),
             #[cfg(any(test, target_os = "linux"))]
-            Supervisor::Systemd => run(systemctl().args(["disable", "--now", UNIT])),
+            Supervisor::Systemd { unit } => run(systemctl().args(["disable", "--now", unit])),
         }
     }
 
     pub fn reload(&self) -> Result<()> {
         #[cfg(any(test, target_os = "linux"))]
-        if matches!(self.kind, Supervisor::Systemd) {
+        if matches!(self.kind, Supervisor::Systemd { .. }) {
             run(systemctl().arg("daemon-reload"))?;
         }
         Ok(())
@@ -208,7 +227,7 @@ impl Manager {
                 println!("Check {}", _state.join("service.log").display())
             }
             #[cfg(any(test, target_os = "linux"))]
-            Supervisor::Systemd => println!("Check 'journalctl --user -u {UNIT}'"),
+            Supervisor::Systemd { unit } => println!("Check 'journalctl --user -u {unit}'"),
         }
     }
 }
@@ -221,10 +240,10 @@ mod tests {
     fn launch_agent_uses_literal_paths_and_no_credentials() -> Result<()> {
         let home = Path::new("/Users/Books & Notes");
         let state = home.join("Library/Application Support/synanc");
-        let manager = Manager::launchd(home, &state)?;
+        let manager = Manager::launchd(home, &state, Job::Reader)?;
         let data = plist::Value::from_reader_xml(manager.definition.as_slice())?;
         let job = data.as_dictionary().unwrap();
-        assert_eq!(job["Label"].as_string(), Some(LABEL));
+        assert_eq!(job["Label"].as_string(), Some("dev.synanc.server"));
         assert_eq!(job["RunAtLoad"].as_boolean(), Some(true));
         assert_eq!(job["KeepAlive"].as_boolean(), Some(true));
         let args: Vec<_> = job["ProgramArguments"]
@@ -253,13 +272,48 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_has_its_own_login_job_on_both_platforms() -> Result<()> {
+        let home = Path::new("/Users/Books & Notes");
+        let state = home.join("private");
+        let mac = Manager::launchd(home, &state, Job::Dashboard)?;
+        let job = plist::Value::from_reader_xml(mac.definition.as_slice())?;
+        let fields = job.as_dictionary().unwrap();
+        assert!(
+            mac.path
+                .ends_with("Library/LaunchAgents/dev.synanc.dashboard.plist")
+        );
+        assert_eq!(fields["Label"].as_string(), Some("dev.synanc.dashboard"));
+        let args = fields["ProgramArguments"].as_array().unwrap();
+        assert_eq!(args[1].as_string(), Some("run-dashboard"));
+        assert_eq!(args[2].as_string(), state.to_str());
+        assert_eq!(
+            fields["StandardErrorPath"].as_string(),
+            state.join("dashboard.log").to_str()
+        );
+
+        let linux = Manager::systemd(home, &state, Job::Dashboard)?;
+        assert!(
+            linux
+                .path
+                .ends_with("systemd/user/synanc-dashboard.service")
+        );
+        let unit = String::from_utf8(linux.definition)?;
+        assert!(unit.contains(
+            r#""/Users/Books & Notes/private/server" run-dashboard "/Users/Books & Notes/private""#
+        ));
+        Ok(())
+    }
+
+    #[test]
     fn systemd_treats_paths_as_literal_arguments() -> Result<()> {
         let config = Path::new("/home/reader/.config");
         let state = Path::new("/home/reader/Books %n \"$HOME\"");
-        let manager = Manager::systemd(config, state)?;
+        let manager = Manager::systemd(config, state, Job::Reader)?;
         let unit = String::from_utf8(manager.definition)?;
         assert!(unit.contains(r#"ExecStart=:"/home/reader/Books %%n \"$HOME\"/server" run-service "/home/reader/Books %%n \"$HOME\"""#));
-        assert!(Manager::systemd(config, Path::new("/home/reader/\nExecStart=x")).is_err());
+        assert!(
+            Manager::systemd(config, Path::new("/home/reader/\nExecStart=x"), Job::Reader).is_err()
+        );
         Ok(())
     }
 }

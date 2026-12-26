@@ -1,0 +1,212 @@
+use super::*;
+use anyhow::Context;
+use rustls::pki_types::{CertificateDer, pem::PemObject};
+use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
+use serde_json::Value;
+use std::sync::Arc;
+
+fn job(fixture: &Fixture) -> PathBuf {
+    if cfg!(target_os = "macos") {
+        fixture
+            .root()
+            .join("Library/LaunchAgents/dev.synanc.dashboard.plist")
+    } else {
+        fixture
+            .root()
+            .join(".config/systemd/user/synanc-dashboard.service")
+    }
+}
+
+struct Pinned {
+    _service: Running,
+    address: SocketAddr,
+    tls: Arc<ClientConfig>,
+}
+
+impl Pinned {
+    fn setup(fixture: &Fixture) -> Result<(Self, String)> {
+        let mut setup = Running(
+            fixture
+                .process()?
+                .args(["ui", "--pin", "--no-open"])
+                .stdout(Stdio::piped())
+                .spawn()?,
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !job(fixture).exists() {
+            ensure!(
+                setup.0.try_wait()?.is_none() && Instant::now() < deadline,
+                "setup failed"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let dashboard = Self::launch(fixture)?;
+        let mut out = String::new();
+        setup.0.stdout.take().unwrap().read_to_string(&mut out)?;
+        ensure!(setup.0.wait()?.success());
+        let url = format!("https://{}/", dashboard.address);
+        ensure!(out.lines().next() == Some(url.as_str()));
+        let code = out
+            .lines()
+            .find(|s| s.starts_with("One-time browser code"))
+            .and_then(|s| s.split_once(": "))
+            .context("missing browser code")?
+            .1;
+        Ok((dashboard, code.to_owned()))
+    }
+
+    fn launch(fixture: &Fixture) -> Result<Self> {
+        let state = fixture.state();
+        let profile = state.join("dashboard.json");
+        assert_eq!(profile.metadata()?.mode() & 0o077, 0);
+        let settings: Value = serde_json::from_slice(&fs::read(profile)?)?;
+        let address = ([127, 0, 0, 1], settings["port"].as_u64().unwrap() as u16).into();
+        let mut roots = RootCertStore::empty();
+        roots.add(CertificateDer::from_pem_slice(
+            settings["certificate"].as_str().unwrap().as_bytes(),
+        )?)?;
+        let tls = Arc::new(
+            ClientConfig::builder()
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+        );
+        let mut command = fixture.process()?;
+        command.arg("run-dashboard").arg(&state);
+        let service = Running(command.spawn()?);
+        Ok(Self {
+            _service: service,
+            address,
+            tls,
+        })
+    }
+
+    fn post(&self, path: &str, key: &str, status: u16) -> Result<String> {
+        let host = self.address.to_string();
+        let headers =
+            format!("Host: {host}\r\nOrigin: https://{host}\r\nAuthorization: Bearer {key}\r\n");
+        self.request(path, &headers, status)
+    }
+
+    fn request(&self, path: &str, headers: &str, status: u16) -> Result<String> {
+        let tls = ClientConnection::new(self.tls.clone(), self.address.ip().into())?;
+        let socket = TcpStream::connect(self.address)?;
+        socket.set_read_timeout(Some(Duration::from_secs(5)))?;
+        let mut stream = StreamOwned::new(tls, socket);
+        write!(
+            stream,
+            "POST /api/{path} HTTP/1.1\r\n{headers}Content-Length: 0\r\nConnection: close\r\n\r\n"
+        )?;
+        let mut response = String::new();
+        stream.read_to_string(&mut response)?;
+        ensure!(
+            response.starts_with(&format!("HTTP/1.1 {status} ")),
+            "unexpected status for {path}"
+        );
+        let (head, body) = response.split_once("\r\n\r\n").unwrap();
+        assert!(head.contains("cache-control: no-store"));
+        assert!(!head.contains("set-cookie") && !head.contains("access-control-allow-origin"));
+        Ok(body.to_owned())
+    }
+}
+
+#[test]
+fn a_code_authorizes_one_browser_independently_of_the_reader() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.success(&["install", "Reader's books & notes"])?;
+    assert!(!job(&fixture).exists());
+    let reader = fixture.success(&["pairing", "--print-only"])?;
+    let (ui, code) = Pinned::setup(&fixture)?;
+    ui.post("status", &code, 401)?;
+    ui.post("authorize", reader.trim(), 401)?;
+    let host = ui.address.to_string();
+    for (path, credential) in [("authorize", code.as_str()), ("stop", reader.trim())] {
+        for headers in [
+            format!("Host: {host}\r\nOrigin: http://{host}\r\n"),
+            format!("Host: other.example\r\nOrigin: https://{host}\r\n"),
+            format!("Host: {host}\r\nOrigin: null\r\n"),
+            format!("Host: {host}\r\nOrigin: https://{host}\r\nOrigin: https://{host}\r\n"),
+        ] {
+            ui.request(
+                path,
+                &format!("{headers}Authorization: Bearer {credential}\r\n"),
+                403,
+            )?;
+        }
+    }
+    let body = ui.post("authorize", &code, 200)?;
+    let access: Value = serde_json::from_str(&body)?;
+    let token = access["token"].as_str().unwrap();
+    ui.post("authorize", &code, 401)?;
+    ui.post("status", reader.trim(), 401)?;
+    ui.post("stop", "", 401)?;
+    assert!(ui.post("status", token, 200)?.contains("waiting"));
+    let file = fs::read_to_string(fixture.state().join("dashboard-access.json"))?;
+    assert!(!file.contains(token) && !file.contains(&code));
+    let setup = fixture.success(&["ui", "--pin", "--no-open"])?;
+    let replacement = setup
+        .lines()
+        .find(|s| s.starts_with("One-time browser code"))
+        .unwrap()
+        .split_once(": ")
+        .unwrap()
+        .1;
+    ui.post("status", token, 200)?;
+    let next: Value = serde_json::from_str(&ui.post("authorize", replacement, 200)?)?;
+    ui.post("status", token, 401)?;
+    let current = next["token"].as_str().unwrap();
+    ui.post("status", current, 200)?;
+    fixture.success(&["ui", "--revoke"])?;
+    ui.post("status", current, 401)?;
+    assert_eq!(reader, fixture.success(&["pairing", "--print-only"])?);
+    Ok(())
+}
+
+#[test]
+fn dashboard_survives_updates_and_refuses_another_listener() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.success(&["install", "Reader's books & notes"])?;
+    let (ui, code) = Pinned::setup(&fixture)?;
+    let url = fixture.success(&["ui", "--no-open"])?;
+    let access: Value = serde_json::from_str(&ui.post("authorize", &code, 200)?)?;
+    let token = access["token"].as_str().unwrap();
+    let address = ui.address;
+    drop(ui);
+    let other = TcpListener::bind(address)?;
+    let fake = std::thread::spawn(move || -> Result<()> {
+        let (mut client, _) = other.accept()?;
+        let mut hello = [0; 16];
+        client.read_exact(&mut hello)?;
+        ensure!(hello[0] == 22, "expected a TLS handshake");
+        Ok(())
+    });
+    let failed = fixture.command(&["ui", "--pin", "--no-open"])?;
+    ensure!(failed.stdout.is_empty() && !failed.status.success());
+    fake.join().unwrap()?;
+
+    fixture.success(&["install"])?;
+    let ui = Pinned::launch(&fixture)?;
+    assert_eq!(url, fixture.success(&["ui", "--no-open"])?);
+    ui.post("status", token, 200)?;
+    fixture.success(&["stop"])?;
+    ui.post("start", token, 200)?;
+    let commands = fs::read_to_string(fixture.root().join("actions"))?;
+    let restarts = if cfg!(target_os = "macos") {
+        "bootout gui/"
+    } else {
+        "restart synanc-dashboard.service"
+    };
+    assert!(commands.matches(restarts).count() >= 3);
+    fixture.success(&["ui", "--unpin"])?;
+    assert!(!job(&fixture).exists());
+    assert!(!fixture.state().join("dashboard.json").exists());
+    ui.post("status", token, 401)?;
+    assert!(fixture.state().join("service.json").exists());
+    drop(ui);
+    let (ui, _) = Pinned::setup(&fixture)?;
+    fixture.success(&["uninstall"])?;
+    assert!(!job(&fixture).exists());
+    assert!(!fixture.state().join("dashboard-access.json").exists());
+    assert!(!fixture.state().join("dashboard.json").exists());
+    drop(ui);
+    Ok(())
+}

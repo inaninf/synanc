@@ -165,20 +165,23 @@ dialog p { margin-top: 16px; }
 dialog h2 { font-size: 24px; }
 dialog .actions { justify-content: flex-end; margin-top: 26px; }
 #editor { width: min(92%, 555px); }
-#editor label { display: block; margin: 18px 0 7px; font-weight: 600; }
-textarea {
+#authorize { max-width: 620px; margin: 4vh auto; }
+#authorize p { margin-top: 14px; }
+#authorize .row { flex-wrap: wrap; }
+#browser-code { flex: 1; min-width: 12em; }
+#authorize label, #editor label { display: block; margin: 18px 0 7px; font-weight: 600; }
+#browser-code, textarea {
     display: block;
     width: 100%;
     padding: 12px;
-    resize: vertical;
-    min-height: 100px;
     background: #fafbf9;
     color: var(--ink);
     border: 1px solid #9aaea6;
     border-radius: 8px;
     font: 15px/1.5 ui-monospace, monospace;
 }
-textarea:focus { outline: 2px solid var(--green); }
+textarea { resize: vertical; min-height: 100px; }
+#browser-code:focus, textarea:focus { outline: 2px solid var(--green); }
 #digits {
     margin-top: 18px;
     padding: 18px 4px;

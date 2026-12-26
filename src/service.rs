@@ -1,3 +1,4 @@
+pub(crate) mod dashboard;
 mod manager;
 mod versions;
 
@@ -6,7 +7,7 @@ pub use versions::{LiveVersions, Report};
 use crate::identity::{Identity, Pairing};
 use crate::{default_state_dir, index_library, open_private_file, pairing};
 use anyhow::{Context, Result, ensure};
-use manager::Manager;
+use manager::{Job, Manager};
 use rustix::fs::{Mode, OFlags, open};
 use serde::{Deserialize, Serialize};
 use std::env;
@@ -187,7 +188,7 @@ pub fn install(library: Option<PathBuf>, listen: Option<SocketAddr>) -> Result<(
     ensure!(listen.port() != 0, "choose a fixed service port");
     let config = Settings { library, listen };
     let json = serde_json::to_vec_pretty(&config)?;
-    let manager = Manager::new(&state)?;
+    let manager = Manager::new(&state, Job::Reader)?;
     let binary = state.join(BINARY);
     if !existing {
         ensure!(
@@ -197,6 +198,7 @@ pub fn install(library: Option<PathBuf>, listen: Option<SocketAddr>) -> Result<(
         );
     }
     manager.check_ownership(existing)?;
+    let dashboard = dashboard::prepare_update(&state, listen)?;
 
     // Check the root binding and ignore rules before replacing a working server.
     // Index in the terminal so a large first scan isn't hidden behind a login job.
@@ -215,6 +217,9 @@ pub fn install(library: Option<PathBuf>, listen: Option<SocketAddr>) -> Result<(
     manager
         .activate()
         .context("service files saved, rerun synanc install to retry activation")?;
+    if let Some(dashboard) = dashboard {
+        dashboard::activate(&dashboard)?;
+    }
     println!(
         "Installed synanc for {} on {listen}.",
         config.library.display()
@@ -231,6 +236,10 @@ pub fn status() -> Result<()> {
     };
     println!("Library: {}", config.library.display());
     println!("Configured address: {}", config.listen);
+    if dashboard::enabled(&state)? {
+        let dashboard = dashboard::Profile::load(&state)?;
+        println!("Local dashboard: https://{}/", dashboard.address());
+    }
     match readiness {
         Readiness::Ready => println!("Ready"),
         Readiness::RestartRequired(address) => {
@@ -240,7 +249,7 @@ pub fn status() -> Result<()> {
         }
         Readiness::Stopped => {
             println!("Not ready (starting or stopped)");
-            Manager::new(&state)?.diagnostics(&state);
+            Manager::new(&state, Job::Reader)?.diagnostics(&state);
         }
     }
     Ok(())
@@ -261,7 +270,7 @@ fn installed(state: &Path) -> Result<(Manager, File)> {
         "run 'synanc install <library>' first"
     );
     let lock = management_lock(state)?;
-    let manager = Manager::new(state)?;
+    let manager = Manager::new(state, Job::Reader)?;
     ensure!(
         manager.path.try_exists()?,
         "missing login job, rerun synanc install"
@@ -286,6 +295,7 @@ pub fn uninstall() -> Result<()> {
     let state = default_state_dir()?;
     let (manager, _lock) = installed(&state)?;
     let _session = pairing::session_lock(&state)?;
+    dashboard::disable(&state)?;
     manager.disable()?;
     for path in [manager.path.clone(), state.join(BINARY), state.join(CONFIG)] {
         if path.try_exists()? {

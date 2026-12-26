@@ -3,6 +3,7 @@ mod controls;
 mod library;
 mod pairing;
 
+use crate::service::{dashboard, management_lock};
 use crate::{Body, default_state_dir, error, full};
 use anyhow::{Context, Result, anyhow};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -14,25 +15,51 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
+use sha2::{Digest, Sha256};
 use std::convert::Infallible;
 use std::io::{self, Write};
 use std::net::Ipv4Addr;
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use subtle::ConstantTimeEq;
 use tempfile::NamedTempFile;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpListener;
 use tokio::process::Command;
+use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{Semaphore, watch};
 use tokio::time::{Instant, sleep_until};
+use tokio_rustls::TlsAcceptor;
 
 const IDLE: Duration = Duration::from_secs(120);
+
+// A tab can outlive several installations. Refresh its assets only when
+// they change, leaving ordinary restarts and unsaved drafts alone.
+static REVISION: LazyLock<String> = LazyLock::new(|| {
+    let assets = concat!(
+        include_str!("ui/index.html"),
+        include_str!("ui/app.js"),
+        include_str!("ui/style.css"),
+        include_str!("ui/worker.js"),
+        include_str!("ui/favicon.svg"),
+        include_str!("ui/books.svg"),
+    );
+    URL_SAFE_NO_PAD.encode(Sha256::digest(assets))
+});
+
+enum Access {
+    Temporary {
+        key: String,
+        last_use: watch::Sender<Instant>,
+    },
+    Pinned(PathBuf),
+}
 
 struct Dashboard {
     host: String,
     origin: String,
-    authorization: String,
-    last_use: watch::Sender<Instant>,
+    access: Access,
     controls: Controls,
 }
 
@@ -48,8 +75,7 @@ pub async fn run(no_open: bool) -> Result<()> {
     let ui = Arc::new(Dashboard {
         host,
         origin,
-        authorization: format!("Bearer {key}"),
-        last_use,
+        access: Access::Temporary { key, last_use },
         controls: Controls::new(default_state_dir()?),
     });
     let mut launch_file = if no_open {
@@ -60,40 +86,117 @@ pub async fn run(no_open: bool) -> Result<()> {
         Some(open_browser(&url).context("opening dashboard, try 'synanc ui --no-open'")?)
     };
     eprintln!("Dashboard open. Ctrl-C closes it without stopping the reader service.");
+    let idle = async move {
+        loop {
+            let deadline = *activity.borrow_and_update() + IDLE;
+            tokio::select! {
+                _ = sleep_until(deadline) => return,
+                _ = activity.changed() => { launch_file.take(); }
+            }
+        }
+    };
+    serve(listener, ui, None, idle).await
+}
+
+pub async fn open_pinned(state: PathBuf, pin: bool, no_open: bool) -> Result<()> {
+    let lock = management_lock(&state)?;
+    let profile = if pin {
+        dashboard::enable(&state)?
+    } else {
+        dashboard::start(&state)?
+    };
+    let address = profile.address();
+    profile.wait_ready().await.with_context(|| format!(
+        "cannot verify the dashboard at {address}. Check for a port conflict or rerun 'synanc install'"
+    ))?;
+    let url = format!("https://{address}/");
+    println!("{url}");
+    println!("Dashboard certificate SHA-256: {}", profile.fingerprint()?);
+    if pin {
+        println!(
+            "On first use, check the fingerprint in Firefox before accepting this certificate."
+        );
+        println!(
+            "One-time browser code (10 minutes): {}",
+            dashboard::offer(&state)?
+        );
+        println!("Paste the code in the dashboard, then pin the tab. Keep the code private.");
+    }
+    drop(lock);
+    if !no_open {
+        // The pinned URL contains no credential. It is safe to pass to the opener directly.
+        let status = Command::new(opener()).arg(url).status().await?;
+        anyhow::ensure!(status.success(), "open the printed URL in Firefox");
+    }
+    Ok(())
+}
+
+pub async fn run_pinned(state: PathBuf) -> Result<()> {
+    let profile = dashboard::Profile::load(&state)?;
+    let address = profile.address();
+    let listener = TcpListener::bind(address)
+        .await
+        .with_context(|| format!("binding the local dashboard to {address}"))?;
+    let ui = Arc::new(Dashboard {
+        host: address.to_string(),
+        origin: format!("https://{address}"),
+        controls: Controls::new(state.clone()),
+        access: Access::Pinned(state),
+    });
+    serve(
+        listener,
+        ui,
+        Some(profile.acceptor()?),
+        std::future::pending(),
+    )
+    .await
+}
+
+async fn serve(
+    listener: TcpListener,
+    ui: Arc<Dashboard>,
+    tls: Option<TlsAcceptor>,
+    idle: impl Future<Output = ()>,
+) -> Result<()> {
     let connections = Arc::new(Semaphore::new(16));
+    let mut terminate = signal(SignalKind::terminate())?;
     let interrupt = tokio::signal::ctrl_c();
-    tokio::pin!(interrupt);
+    tokio::pin!(interrupt, idle);
     loop {
-        let deadline = *activity.borrow_and_update() + IDLE;
         let socket = tokio::select! {
             _ = &mut interrupt => break,
-            _ = sleep_until(deadline) => break,
-            _ = activity.changed() => {
-                launch_file.take();
-                continue;
-            }
+            _ = terminate.recv() => break,
+            _ = &mut idle => break,
             accepted = listener.accept() => accepted?.0,
         };
         let Ok(permit) = connections.clone().try_acquire_owned() else {
             continue;
         };
         let ui = ui.clone();
+        let tls = tls.clone();
         tokio::spawn(async move {
             let _permit = permit;
-            let _ = http1::Builder::new()
-                .timer(TokioTimer::new())
-                .header_read_timeout(Duration::from_secs(5))
-                .keep_alive(false)
-                .max_headers(48)
-                .serve_connection(
-                    TokioIo::new(socket),
-                    service_fn(move |req| ui.clone().handle(req)),
-                )
-                .await;
+            if let Some(tls) = tls {
+                if let Ok(Ok(stream)) =
+                    tokio::time::timeout(Duration::from_secs(5), tls.accept(socket)).await
+                {
+                    ui.connection(stream).await;
+                }
+            } else {
+                ui.connection(socket).await;
+            }
         });
     }
     ui.controls.shutdown().await;
     Ok(())
+}
+
+fn opener() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    }
 }
 
 // Keep the key out of the opener's command line. The browser follows this private
@@ -102,11 +205,7 @@ fn open_browser(url: &str) -> Result<NamedTempFile> {
     let mut file = tempfile::Builder::new().suffix(".html").tempfile()?;
     write!(file, r#"<meta http-equiv="refresh" content="0;url={url}">"#)?;
     file.flush()?;
-    let opener = if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
+    let opener = opener();
     // Some desktop openers wait for the browser to exit. Serve the page meanwhile.
     let mut child = Command::new(opener).arg(file.path()).spawn()?;
     tokio::spawn(async move {
@@ -118,6 +217,19 @@ fn open_browser(url: &str) -> Result<NamedTempFile> {
 }
 
 impl Dashboard {
+    async fn connection(self: Arc<Self>, stream: impl AsyncRead + AsyncWrite + Unpin) {
+        let _ = http1::Builder::new()
+            .timer(TokioTimer::new())
+            .header_read_timeout(Duration::from_secs(5))
+            .keep_alive(false)
+            .max_headers(48)
+            .serve_connection(
+                TokioIo::new(stream),
+                service_fn(move |req| self.clone().handle(req)),
+            )
+            .await;
+    }
+
     async fn handle(self: Arc<Self>, req: Request<Incoming>) -> Result<Response<Body>, Infallible> {
         let mut response = self.route(req).await;
         let headers = response.headers_mut();
@@ -132,7 +244,7 @@ impl Dashboard {
             "content-security-policy",
             concat!(
                 "default-src 'none'; connect-src 'self'; script-src 'self'; style-src 'self'; ",
-                "img-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+                "img-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
             )
             .parse()
             .unwrap(),
@@ -156,6 +268,9 @@ impl Dashboard {
                 "/" => ("text/html; charset=utf-8", include_str!("ui/index.html")),
                 "/style.css" => ("text/css", include_str!("ui/style.css")),
                 "/app.js" => ("text/javascript", include_str!("ui/app.js")),
+                "/worker.js" if matches!(self.access, Access::Pinned(_)) => {
+                    ("text/javascript", include_str!("ui/worker.js"))
+                }
                 "/books.svg" => ("image/svg+xml", include_str!("ui/books.svg")),
                 "/favicon.svg" => ("image/svg+xml", include_str!("ui/favicon.svg")),
                 _ => return error(StatusCode::NOT_FOUND),
@@ -165,20 +280,55 @@ impl Dashboard {
         if req.method() != Method::POST || !path.starts_with("/api/") {
             return error(StatusCode::METHOD_NOT_ALLOWED);
         }
-        if req
-            .headers()
-            .get(ORIGIN)
-            .is_none_or(|h| h != self.origin.as_str())
+        let mut origins = req.headers().get_all(ORIGIN).iter();
+        if origins
+            .next()
+            .is_none_or(|origin| origin != self.origin.as_str())
+            || origins.next().is_some()
         {
             return error(StatusCode::FORBIDDEN);
         }
-        let Some(auth) = req.headers().get(AUTHORIZATION) else {
+        let mut auth = req.headers().get_all(AUTHORIZATION).iter();
+        let Some(key) = auth
+            .next()
+            .and_then(|value| value.as_bytes().strip_prefix(b"Bearer "))
+        else {
             return error(StatusCode::UNAUTHORIZED);
         };
-        if !bool::from(auth.as_bytes().ct_eq(self.authorization.as_bytes())) {
+        if auth.next().is_some() {
             return error(StatusCode::UNAUTHORIZED);
         }
-        self.last_use.send_replace(Instant::now());
+        match &self.access {
+            Access::Temporary {
+                key: expected,
+                last_use,
+            } => {
+                if !bool::from(key.ct_eq(expected.as_bytes())) {
+                    return error(StatusCode::UNAUTHORIZED);
+                }
+                last_use.send_replace(Instant::now());
+            }
+            Access::Pinned(state) if path == "/api/authorize" => {
+                if req.body().size_hint().exact() != Some(0) {
+                    return error(StatusCode::BAD_REQUEST);
+                }
+                return match dashboard::redeem(state, key) {
+                    Ok(Some(token)) => full(
+                        StatusCode::OK,
+                        serde_json::json!({"token": token}).to_string(),
+                        "application/json",
+                    ),
+                    Ok(None) => error(StatusCode::UNAUTHORIZED),
+                    Err(_) => error(StatusCode::SERVICE_UNAVAILABLE),
+                };
+            }
+            Access::Pinned(state) => match dashboard::authorized(state, key) {
+                Ok(true) => (),
+                Ok(false) => return error(StatusCode::UNAUTHORIZED),
+                Err(_) => return error(StatusCode::SERVICE_UNAVAILABLE),
+            },
+        }
+        let status_request = path == "/api/status";
         let result = if matches!(path, "/api/save-rules" | "/api/pair-status" | "/api/cancel") {
             if req
                 .headers()
@@ -213,13 +363,16 @@ impl Dashboard {
             }
             self.controls.action(path).await
         };
-        let (status, json) = match result {
+        let (status, mut json) = match result {
             Ok(value) => (StatusCode::OK, value),
             Err(err) => (
                 StatusCode::CONFLICT,
                 serde_json::json!({"error": format!("{err:#}")}),
             ),
         };
+        if status == StatusCode::OK && status_request {
+            json["dashboard"] = serde_json::json!(*REVISION);
+        }
         full(status, json.to_string(), "application/json")
     }
 }

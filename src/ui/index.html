@@ -47,12 +47,27 @@
         </div>
     </header>
     <main class="wrap">
-        <div class="row title">
+        <section id="authorize" aria-labelledby="access-title" hidden>
+            <h1 id="access-title">Remember this browser</h1>
+            <p>Run <code>synanc ui --pin --no-open</code> in Terminal on this laptop.
+                Check the dashboard address and certificate before pasting your one-time code.</p>
+            <label for="browser-code">Browser code</label>
+            <div class="row">
+                <input type="password" id="browser-code" autocomplete="off" spellcheck="false"
+                    aria-describedby="access-note">
+                <button id="remember" class="primary">Connect</button>
+            </div>
+            <p id="access-note" class="hint">This profile will control synanc until you revoke access.
+                Connecting replaces any previously authorized profile.</p>
+            <p id="access-error" class="warning" role="alert" hidden></p>
+        </section>
+        <div id="overview" class="row title">
             <h1>Library overview</h1>
             <button id="pair" class="primary" disabled><svg aria-hidden="true"><use href="#add"/></svg>
                 Pair reader</button>
         </div>
         <noscript>Enable JavaScript to manage synanc.</noscript>
+        <p id="connection" class="warning" role="status" hidden></p>
         <p id="notice" role="status" hidden></p>
         <p id="error" class="warning" role="alert" hidden></p>
         <section id="recovery" role="alert" hidden>
@@ -186,7 +201,9 @@
             tap <b>Pair again</b> in the reader's <b>Settings</b>. Each reader needs its own session.</p>
         <p><b>Sync</b> on the reader requests a fresh list. The reader reuses matching books and
             removes managed copies missing from the laptop. Ignored files stay on the reader.</p>
-        <p>Closing this page leaves the reader service running. Open synanc again for a new dashboard link.</p>
+        <p id="pin-info" hidden>Pin this tab to return after login. To disconnect this browser,
+            run <code>synanc ui --revoke</code>. Reader pairing stays in place.</p>
+        <p id="session-info">Closing this page leaves the reader service running. Open synanc again for a new dashboard link.</p>
         <div class="actions"><button id="done" class="primary">Done</button></div>
     </dialog>
 </body>

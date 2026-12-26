@@ -122,22 +122,38 @@ fn new_token() -> Result<Vec<u8>> {
 }
 
 fn generate_credentials(state: &Path) -> Result<Credentials> {
+    let (certificate_pem, key_pem) = certificate(state, "synanc", "")?;
+    Ok(Credentials {
+        certificate_pem,
+        key_pem,
+        token: new_token()?,
+    })
+}
+
+pub(crate) fn dashboard_certificate(state: &Path) -> Result<(Vec<u8>, Vec<u8>)> {
+    certificate(state, "synanc dashboard", "subjectAltName = IP:127.0.0.1")
+}
+
+fn certificate(state: &Path, name: &str, extensions: &str) -> Result<(Vec<u8>, Vec<u8>)> {
     // Without extensions, macOS LibreSSL can emit a v1 certificate. Rustls requires v3.
-    const REQUEST: &str = "[req]
+    let request = format!(
+        "[req]
 prompt = no
 distinguished_name = subject
 x509_extensions = server
 
 [subject]
-CN = synanc
+CN = {name}
 
 [server]
 basicConstraints = critical,CA:FALSE
 extendedKeyUsage = serverAuth
-";
+{extensions}
+"
+    );
 
     let temp = tempfile::tempdir_in(state)?;
-    fs::write(temp.path().join("request.cnf"), REQUEST)?;
+    fs::write(temp.path().join("request.cnf"), request)?;
     let output = Command::new("openssl")
         .current_dir(temp.path())
         .args(["req", "-x509", "-newkey", "rsa:2048", "-sha256", "-nodes"])
@@ -153,11 +169,7 @@ extendedKeyUsage = serverAuth
 
     let certificate_pem = fs::read(temp.path().join("cert.pem"))?;
     let key_pem = fs::read(temp.path().join("key.pem"))?;
-    Ok(Credentials {
-        certificate_pem,
-        key_pem,
-        token: new_token()?,
-    })
+    Ok((certificate_pem, key_pem))
 }
 
 #[cfg(test)]
