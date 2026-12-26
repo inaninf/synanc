@@ -272,6 +272,33 @@ class IndexTest {
         assertEquals(mapOf(translated to "story"), readerFiles(root))
     }
 
+    @Test fun interruptedMigrationCannotRetireAnEditedOriginalUnderALaterSnapshot() {
+        val folder = "Books"
+        val original = "What?.epub"
+        val translated = "What\uff1f.epub"
+        Index(RuntimeEnvironment.getApplication()).use { index ->
+            val dest = index.bind(volume, folder, "original")
+            dest.records.record(book(original, "old".toByteArray()))
+            Files.write(dest.root.resolve(original), "new".toByteArray())
+        }
+        assertThrows(IOException::class.java) {
+            sync(folder, mapOf(original to "old")) { records ->
+                object : Records by records {
+                    override fun record(book: Book) {
+                        records.record(book)
+                        throw IOException("after recording the translated path")
+                    }
+                }
+            }
+        }
+        val next = mapOf(translated to "old")
+        val root = volume.resolve(folder)
+        assertEquals(Counts(adopted = 1), sync(folder, next))
+        assertEquals(next + (original to "new"), readerFiles(root))
+        assertEquals(Counts(removed = 1), sync(folder, emptyMap()))
+        assertEquals(mapOf(original to "new"), readerFiles(root))
+    }
+
     @Test fun retryRepairsTheOldEditionAfterAnInterruptedSyncAndLaptopRollback() {
         val original = mapOf("book" to "good")
         val changes = listOf(book("book", "next".toByteArray()), book("moved", "good".toByteArray()))

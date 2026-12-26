@@ -669,9 +669,10 @@ internal fun Destination.synchronize(
                 moves.add(PendingMove(candidate.path, book))
                 continue
             }
-            // Indexed originals still have a cleanup step. Otherwise this check
-            // accounts for the original in place of a later move.
-            if (candidate.path !in unmatched) started++
+            // Relinquish an unused legacy spelling before any download can
+            // interrupt us. The next manifest may no longer mention it.
+            if (unmatched.remove(candidate.path) != null) plan.releaseMissing(candidate.path)
+            started++
         }
         if (verified(target, book, attrs)) {
             if (!indexMatches) {
