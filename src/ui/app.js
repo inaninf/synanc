@@ -5,6 +5,8 @@ const pageSize = 8;
 const pinned = location.protocol === "https:";
 const pageRevision = document.documentElement.dataset.revision;
 const browserKey = "synanc-browser";
+const pairingUnknown = "Pairing result unavailable. Check the reader or revoke access if unsure.";
+let checkResult = history.state?.checkResult;
 let key = pinned ? null : location.hash.slice(1);
 history.replaceState(null, "", "/");
 try {
@@ -33,12 +35,25 @@ function message(id, text = "") {
     byId(id).hidden = !text;
 }
 
+function actionError(text, check = null) {
+    checkResult = check;
+    message("error", text);
+}
+
 async function api(action, options = {}, credential = key) {
     const enrolling = action === "authorize";
     const timed = ["status", "cancel", "pair-status", "pair-result"].includes(action);
     if (pinned && !enrolling && localStorage.getItem(browserKey) !== credential) {
         location.reload();
         throw new Error("Browser access changed.");
+    }
+    function disconnected() {
+        if (pinned) {
+            if (enrolling) throw new Error("Cannot reach the dashboard. Check the address in Terminal.");
+            if (action === "status") throw new Error("Waiting for the local dashboard. Retrying automatically.");
+            throw new Error("Connection lost. Check the result before trying again.");
+        }
+        throw new Error("Lost contact with the dashboard. Open synanc again to reconnect.");
     }
     const response = await fetch("/api/" + action, {
         method: "POST",
@@ -47,14 +62,7 @@ async function api(action, options = {}, credential = key) {
         redirect: "error",
         signal: timed ? AbortSignal.timeout(8000) : undefined,
         ...options
-    }).catch(() => {
-        if (pinned) {
-            if (enrolling) throw new Error("Cannot reach the dashboard. Check the address in Terminal.");
-            if (action === "status") throw new Error("Waiting for the local dashboard. Retrying automatically.");
-            throw new Error("Connection lost. Check the result before trying again.");
-        }
-        throw new Error("Lost contact with the dashboard. Open synanc again to reconnect.");
-    });
+    }).catch(disconnected);
     if (pinned && response.status === 401) {
         if (enrolling) throw new Error("Code invalid or expired. Run synanc ui --pin --no-open for a new code.");
         if (localStorage.getItem(browserKey) === credential) localStorage.removeItem(browserKey);
@@ -65,7 +73,7 @@ async function api(action, options = {}, credential = key) {
     if ([401, 403].includes(response.status)) throw new Error("Open synanc again for a fresh link.");
     if (response.status === 413) throw new Error("Edit files over 256 KiB in a text editor.");
     if (response.status === 408) throw new Error("The request timed out. Try again.");
-    const result = await response.json();
+    const result = await response.json().catch(disconnected);
     if (!response.ok) throw new Error(result.error);
     return result;
 }
@@ -193,10 +201,7 @@ function showPairing(session) {
         byId("digits").textContent = "";
         if (session.sent) message("notice", "Credentials sent. Finish setup on the reader.");
         if (session.cancelled) message("notice", "Pairing closed. No credentials were sent.");
-        if (session.superseded) {
-            message("error", "Pairing result unavailable. Check the reader or revoke access if unsure.");
-        }
-        if (session.error) message("error", session.error);
+        if (session.superseded || session.error) actionError(session.error || pairingUnknown, "pairing");
     }
 }
 
@@ -231,6 +236,9 @@ async function poll() {
         if (before === generation) {
             if (pinned && pageRevision !== data.dashboard &&
                 !document.querySelector("dialog[open]") && !scanning && byId("recovery").hidden) {
+                // Carry just the warning category across this reload. Server
+                // errors can contain private paths and must stay out of history.
+                if (checkResult) history.replaceState({ checkResult }, "");
                 location.reload();
                 return;
             }
@@ -259,7 +267,7 @@ async function act(action) {
     if (working) return;
     generation++;
     working = true;
-    message("error");
+    actionError();
     message("notice");
     message("pair-error");
     if (action === "cancel") setClosingPair(true);
@@ -273,7 +281,8 @@ async function act(action) {
     } catch (error) {
         // Keep the session ID after a lost Cancel reply. Only check its
         // outcome, without repeating Cancel or renewing the code.
-        message(pairing.open ? "pair-error" : "error", error.message);
+        if (pairing.open) message("pair-error", error.message);
+        else actionError(error.message, "action");
     } finally {
         working = false;
         refreshButtons();
@@ -380,7 +389,7 @@ let revision;
 byId("edit").onclick = async () => {
     message("rules-error");
     message("notice");
-    message("error");
+    actionError();
     const library = server.library;
     working = true;
     refreshButtons();
@@ -394,7 +403,7 @@ byId("edit").onclick = async () => {
         byId("save").disabled = true;
         editor.showModal();
     } catch (error) {
-        message("error", error.message);
+        actionError(error.message);
     } finally {
         working = false;
         refreshButtons();
@@ -519,6 +528,10 @@ if (pinned) {
         };
         byId("browser-code").focus();
     } else {
+        if (checkResult === "pairing") message("error", pairingUnknown);
+        if (checkResult === "action") {
+            message("error", "The dashboard was updated. Check the result of your last action before trying again.");
+        }
         const unavailable = () => message("notice",
             "If Firefox starts before synanc, reload this tab once the dashboard is running.");
         if (navigator.serviceWorker) navigator.serviceWorker.register("/worker.js").catch(unavailable);

@@ -420,16 +420,34 @@ def check_pinned(browser, state):
     browser.wait("!el('connection').hidden && el('start').disabled")
     assert commands.read_text() == before + "--user start synanc.service\n"
     check_other_listener(url, browser)
+    first = simulate_updated_build(browser)
     subprocess.run(["/synanc", "install"], check=True)
     after = commands.read_text()
     ui = launch()
-    browser.wait("el('connection').hidden && !el('start').disabled")
+    browser.wait(f"performance.timeOrigin !== {first} && el('connection')?.hidden && !el('start').disabled")
+    assert browser.js("return !el('error').hidden && el('error').textContent.includes('Check the result')")
+    assert browser.js("return history.state === null")
     assert commands.read_text() == after
     assert browser.js("return location.href") == url
     print("Pinned dashboard reconnected after an update without replaying Start", flush=True)
 
+    check_incomplete_reply(browser, commands)
+    # Restart the dashboard while a pairing is open. The replacement
+    # cannot tell the tab whether the previous job delivered credentials.
+    server = subprocess.Popen([state / "server", "run-service", state], stderr=subprocess.DEVNULL)
+    browser.click("pair")
+    browser.wait("el('pairing').open")
+    ui.kill()
+    ui.wait(timeout=5)
+    first = simulate_updated_build(browser)
+    ui = launch()
+    browser.wait(f"performance.timeOrigin !== {first} && el('state')?.textContent === 'Ready'")
+    assert browser.js("return !el('error').hidden && el('error').textContent.includes('Check the reader')")
+    server.terminate()
+    server.wait(timeout=5)
     ui.terminate()
     ui.wait(timeout=5)
+    after = commands.read_text()
     load_previous_document(browser, state, url)
     ui = launch()
     browser.wait("fetch('/style.css').then(r => r.ok, () => false)")
@@ -476,6 +494,40 @@ def check_pinned(browser, state):
     ui.terminate()
     ui.wait(timeout=5)
     print("Browser-first restart, clearing site data and revocation passed", flush=True)
+
+
+def simulate_updated_build(browser):
+    # Change the revision on the first successful status poll after a restart.
+    # Reloading the page restores the real fetch implementation.
+    return browser.js("""
+        const request = window.fetch.bind(window);
+        window.fetch = async (url, options) => {
+            const response = await request(url, options);
+            if (url !== '/api/status' || !response.ok) return response;
+            const status = await response.json();
+            status.dashboard = 'new-build';
+            return Response.json(status);
+        };
+        return performance.timeOrigin;
+    """)
+
+
+def check_incomplete_reply(browser, commands):
+    # Lose the body after Stop succeeded and the browser received the headers.
+    before = commands.read_text()
+    browser.js("""
+        const request = window.fetch.bind(window);
+        window.fetch = async (url, options) => {
+            const response = await request(url, options);
+            if (url !== '/api/stop' || !response.ok) return response;
+            window.fetch = request;
+            return new Response((await response.text()).slice(0, 1));
+        };
+    """)
+    browser.click("stop")
+    browser.click("proceed")
+    browser.wait("el('error').textContent.includes('Connection lost') && !el('stop').disabled")
+    assert commands.read_text() == before + "--user stop synanc.service\n"
 
 
 @contextmanager
