@@ -129,7 +129,7 @@ version it received. Open **Help** in the dashboard to see the running server,
 its protocol and the last reader build seen since startup. Earlier builds omit version
 details.
 
-From an updated checkout, replace the CLI and refresh the installed copy.
+After updating the checkout, run `just update-server`. You can also run the same commands directly.
 
 ```sh
 cargo install --locked --path . --force

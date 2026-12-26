@@ -8,6 +8,12 @@ default:
 build:
     cargo build --release --locked
 
+# Update the CLI and server from this checkout and show service status
+update-server:
+    cargo install --locked --path . --force
+    synanc install
+    synanc status
+
 # Open the local dashboard, or use --pin, --revoke or --unpin
 ui *flags:
     synanc ui "$@"
