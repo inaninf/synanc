@@ -3,6 +3,7 @@ const pairing = byId("pairing");
 const keys = ["added", "changed", "missing"];
 const pageSize = 8;
 const pinned = location.protocol === "https:";
+const pageRevision = document.documentElement.dataset.revision;
 const browserKey = "synanc-browser";
 let key = pinned ? null : location.hash.slice(1);
 history.replaceState(null, "", "/");
@@ -25,7 +26,6 @@ let scanning = false;
 let expires = 0;
 // Only the page that opened the code should keep it alive or cancel it.
 let pairingId = null;
-let revisionSeen;
 
 function message(id, text = "") {
     byId(id).textContent = text;
@@ -213,12 +213,11 @@ async function poll() {
         }
         const data = await api("status");
         if (before === generation) {
-            if (pinned && revisionSeen && revisionSeen !== data.dashboard &&
+            if (pinned && pageRevision !== data.dashboard &&
                 !document.querySelector("dialog[open]") && !scanning && byId("recovery").hidden) {
                 location.reload();
                 return;
             }
-            revisionSeen ??= data.dashboard;
             message("connection");
             showStatus(data);
         }

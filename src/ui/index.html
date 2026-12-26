@@ -1,12 +1,11 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-revision="{{revision}}">
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>synanc &middot; Library overview</title>
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
-    <link rel="stylesheet" href="/style.css">
-    <script src="/app.js" defer></script>
+    <style>{{style}}</style>
 </head>
 <body>
     <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
@@ -204,8 +203,10 @@
             removes managed copies missing from the laptop. Ignored files stay on the reader.</p>
         <p id="pin-info" hidden>Pin this tab to return after login. To disconnect this browser,
             run <code>synanc ui --revoke</code>. Reader pairing stays in place.</p>
-        <p id="session-info">Closing this page leaves the reader service running. Open synanc again for a new dashboard link.</p>
+        <p id="session-info">Closing this page leaves the reader service running.
+            Open synanc again for a new dashboard link.</p>
         <div class="actions"><button id="done" class="primary">Done</button></div>
     </dialog>
+    <script>{{script}}</script>
 </body>
 </html>

@@ -1,10 +1,22 @@
+// An update can stop the server after it sends the headers. Wait for the
+// whole document before handing it to Firefox, including the reconnect code.
+async function loadPage(request) {
+    const response = await fetch(request);
+    const body = await response.clone().arrayBuffer();
+    const length = response.headers.get("Content-Length");
+    if (!response.ok || (length !== null && body.byteLength !== Number(length))) {
+        throw new Error("Incomplete dashboard response");
+    }
+    return response;
+}
+
 // A pinned tab can open before the login job. Only intercept the initial
 // navigation. Never cache private data or queue an API request for replay.
 self.addEventListener("fetch", event => {
     const request = event.request;
     if (request.mode !== "navigate" || request.method !== "GET" ||
         request.url !== self.location.origin + "/") return;
-    event.respondWith(fetch(request).catch(() => new Response(
+    event.respondWith(loadPage(request).catch(() => new Response(
         '<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="5">' +
         '<title>synanc &middot; Waiting for dashboard</title>' +
         '<main style="margin:10vh auto;max-width:34rem;font:1rem/1.5 system-ui;color:#202f30">' +

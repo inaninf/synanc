@@ -1,6 +1,7 @@
 """Exercise the embedded dashboard in a disposable Linux network and home directory."""
 
 import base64
+from contextlib import contextmanager
 import fcntl
 from hashlib import sha256
 from http.client import HTTPSConnection
@@ -36,11 +37,14 @@ def connect():
 class Firefox:
     """Use Firefox's built-in Marionette protocol within the isolated network."""
 
-    def __init__(self):
+    def __init__(self, *, allow_pinning=False):
         Path("profile").mkdir(exist_ok=True)
+        # Pinning needs Firefox UI access. Only enable it for the initial
+        # setup in the test namespace, never on the restored sessions.
+        flags = ["--remote-allow-system-access"] if allow_pinning else []
         self.process = subprocess.Popen([
             shutil.which("firefox-esr") or "firefox", "--headless", "--no-remote",
-            "--profile", "/work/profile", "--marionette", "about:blank",
+            "--profile", "/work/profile", "--marionette", *flags,
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.socket = wait_for(connect, "Firefox", seconds=20)
         self.input = self.socket.makefile("rb")
@@ -83,6 +87,23 @@ class Firefox:
     def click(self, button):
         self.wait(f"el('{button}').getClientRects().length && !el('{button}').disabled")
         self.js(f"el('{button}').click()")
+
+    def pin_tab(self):
+        self.command("Marionette:SetContext", value="chrome")
+        try:
+            assert self.js("gBrowser.pinTab(gBrowser.selectedTab); return gBrowser.selectedTab.pinned")
+        finally:
+            self.command("Marionette:SetContext", value="content")
+
+    def select_restored_tab(self, url):
+        def select():
+            for handle in self.command("GetWindowHandles"):
+                self.command("SwitchToWindow", handle=handle)
+                if self.js("return location.href") == url:
+                    return True
+            return False
+
+        wait_for(select, "Firefox to restore the pinned tab")
 
     def trust_dashboard(self, url, fingerprint):
         host, port = url.removeprefix("https://").rstrip("/").split(":")
@@ -316,7 +337,8 @@ def check():
     print("Firefox dashboard checks passed", flush=True)
     server.terminate()
     server.wait(timeout=5)
-    check_pinned(browser, state)
+    browser.quit()
+    check_pinned(Firefox(allow_pinning=True), state)
 
 
 def check_pinned(browser, state):
@@ -353,9 +375,10 @@ def check_pinned(browser, state):
     browser.click("remember")
     browser.wait("!el('access-error').hidden")
     connect(setup)
+    browser.pin_tab()
     browser.quit()
     browser = Firefox()
-    browser.command("Navigate", url=url)
+    browser.select_restored_tab(url)
     browser.wait("el('state').textContent === 'Not ready'")
     print("Firefox remembered dashboard access", flush=True)
 
@@ -380,11 +403,22 @@ def check_pinned(browser, state):
     assert browser.js("return location.href") == url
     print("Pinned dashboard reconnected after an update without replaying Start", flush=True)
 
+    page, policy = browser.js("""
+        return fetch('/').then(async r => [await r.text(), r.headers.get('content-security-policy')]);
+    """)
+    ui.terminate()
+    ui.wait(timeout=5)
+    interrupted_update(browser, state, url, page, policy)
+    ui = launch()
+    browser.wait("el('state')?.textContent === 'Not ready' && !document.title.startsWith('Old ')")
+    assert commands.read_text() == after
+    print("Recovered from a partial page and an update before the first status poll", flush=True)
+
     browser.quit()
     ui.terminate()
     ui.wait(timeout=5)
     browser = Firefox()
-    browser.command("Navigate", url=url)
+    browser.select_restored_tab(url)
     browser.wait("document.title.includes('Waiting')")
     first = browser.js("return performance.timeOrigin")
     browser.wait(f"performance.timeOrigin !== {first} && document.title.includes('Waiting')")
@@ -401,6 +435,58 @@ def check_pinned(browser, state):
     ui.terminate()
     ui.wait(timeout=5)
     print("Browser-first restart, clearing site data and revocation passed", flush=True)
+
+
+@contextmanager
+def serve_fixture(port, context, handler):
+    with ThreadingHTTPServer(("127.0.0.1", port), handler) as listener:
+        listener.socket = context.wrap_socket(listener.socket, server_side=True)
+        thread = threading.Thread(target=listener.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield
+        finally:
+            listener.shutdown()
+            thread.join()
+
+
+def interrupted_update(browser, state, url, page, policy):
+    # Serve only the document under the fixture's real certificate. First stop
+    # mid-response, then stop after the HTML but before any other asset or API.
+    profile = json.loads((state / "dashboard.json").read_text())
+    Path("fixture.crt").write_text(profile["certificate"])
+    Path("fixture.key").write_text(profile["key"])
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain("fixture.crt", "fixture.key")
+    old = page.replace('data-revision="', 'data-revision="old-', 1).replace("<title>", "<title>Old ", 1)
+    body = old.encode()
+    interrupted = False
+
+    class Previous(BaseHTTPRequestHandler):
+        def do_GET(self):
+            nonlocal interrupted
+            if self.path != "/":
+                self.send_error(503)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Security-Policy", policy)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body if interrupted else body[:1000])
+            interrupted = True
+
+        def do_POST(self):
+            self.close_connection = True
+
+        def log_message(self, *args):
+            pass
+
+    with serve_fixture(profile["port"], context, Previous):
+        browser.command("Navigate", url=url)
+        browser.wait("document.title.includes('Waiting')")
+        browser.wait("document.title.startsWith('Old ') && el('connection') && !el('connection').hidden")
 
 
 def check_other_listener(url, browser):
@@ -420,18 +506,11 @@ def check_other_listener(url, browser):
     context.load_cert_chain("other.crt", "other.key")
     contacts = []
     context.set_servername_callback(lambda *_: contacts.append(1))
-    with ThreadingHTTPServer(("127.0.0.1", port), Other) as listener:
-        listener.socket = context.wrap_socket(listener.socket, server_side=True)
-        thread = threading.Thread(target=listener.serve_forever, daemon=True)
-        thread.start()
-        try:
-            wait_for(lambda: contacts, "Firefox reconnect attempt")
-            assert browser.js("return !el('connection').hidden")
-            result = subprocess.run(["/synanc", "ui", "--no-open"], capture_output=True)
-            assert result.returncode != 0 and not result.stdout
-        finally:
-            listener.shutdown()
-            thread.join()
+    with serve_fixture(port, context, Other):
+        wait_for(lambda: contacts, "Firefox reconnect attempt")
+        assert browser.js("return !el('connection').hidden")
+        result = subprocess.run(["/synanc", "ui", "--no-open"], capture_output=True)
+        assert result.returncode != 0 and not result.stdout
     assert not requests, "unexpected HTTP request to the wrong certificate"
 
 

@@ -84,6 +84,20 @@ impl Dashboard {
 }
 
 #[test]
+fn the_page_contains_its_own_code_and_revision_before_the_first_poll() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let ui = Dashboard::open(&fixture)?;
+    let response = ui.request("GET", "/", &ui.address.to_string(), "", "", "")?;
+    let (headers, page) = response.split_once("\r\n\r\n").unwrap();
+    let status = ui.action("status", 200)?;
+    assert!(page.contains(&format!("data-revision={}", status["dashboard"])));
+    assert!(!page.contains("<script src=") && !page.contains("rel=\"stylesheet\""));
+    assert!(headers.contains("script-src 'sha256-") && headers.contains("style-src 'sha256-"));
+    assert!(!headers.contains("'unsafe-inline'"));
+    Ok(())
+}
+
+#[test]
 fn dashboard_requires_its_own_key_host_and_origin_before_any_action() -> Result<()> {
     let fixture = Fixture::new()?;
     let ui = Dashboard::open(&fixture)?;

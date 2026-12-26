@@ -6,11 +6,15 @@ mod pairing;
 use crate::service::{dashboard, management_lock};
 use crate::{Body, default_state_dir, error, full};
 use anyhow::{Context, Result, anyhow};
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
+use bytes::Bytes;
 use controls::Controls;
 use http_body_util::{BodyExt, Limited};
 use hyper::body::{Body as _, Incoming};
-use hyper::header::{AUTHORIZATION, CONTENT_TYPE, HOST, ORIGIN};
+use hyper::header::{AUTHORIZATION, CONTENT_TYPE, HOST, HeaderValue, ORIGIN};
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Method, Request, Response, StatusCode};
@@ -34,18 +38,45 @@ use tokio_rustls::TlsAcceptor;
 
 const IDLE: Duration = Duration::from_secs(120);
 
-// A tab can outlive several installations. Refresh its assets only when
-// they change, leaving ordinary restarts and unsaved drafts alone.
-static REVISION: LazyLock<String> = LazyLock::new(|| {
-    let assets = concat!(
-        include_str!("ui/index.html"),
-        include_str!("ui/app.js"),
-        include_str!("ui/style.css"),
+struct Page {
+    html: Bytes,
+    policy: HeaderValue,
+    revision: String,
+}
+
+// A restart can interrupt a page load. Deliver the code that reconnects
+// with the document, and allow only those exact script and style bytes.
+static PAGE: LazyLock<Page> = LazyLock::new(|| {
+    let template = include_str!("ui/index.html");
+    let script = include_str!("ui/app.js");
+    let style = include_str!("ui/style.css");
+    let mut hash = Sha256::new();
+    for asset in [
+        template,
+        script,
+        style,
         include_str!("ui/worker.js"),
         include_str!("ui/favicon.svg"),
         include_str!("ui/books.svg"),
+    ] {
+        hash.update(asset);
+    }
+    let revision = URL_SAFE_NO_PAD.encode(hash.finalize());
+    let html = template
+        .replace("{{revision}}", &revision)
+        .replace("{{style}}", style)
+        .replace("{{script}}", script);
+    let policy = format!(
+        "default-src 'none'; connect-src 'self'; script-src 'sha256-{}'; style-src 'sha256-{}'; \
+         img-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        STANDARD.encode(Sha256::digest(script)),
+        STANDARD.encode(Sha256::digest(style)),
     );
-    URL_SAFE_NO_PAD.encode(Sha256::digest(assets))
+    Page {
+        html: html.into(),
+        policy: policy.parse().unwrap(),
+        revision,
+    }
 });
 
 enum Access {
@@ -240,15 +271,7 @@ impl Dashboard {
             "same-origin".parse().unwrap(),
         );
         headers.insert("x-frame-options", "DENY".parse().unwrap());
-        headers.insert(
-            "content-security-policy",
-            concat!(
-                "default-src 'none'; connect-src 'self'; script-src 'self'; style-src 'self'; ",
-                "img-src 'self'; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
-            )
-            .parse()
-            .unwrap(),
-        );
+        headers.insert("content-security-policy", PAGE.policy.clone());
         Ok(response)
     }
 
@@ -265,9 +288,13 @@ impl Dashboard {
         let path = req.uri().path();
         if req.method() == Method::GET {
             let (mime, data) = match path {
-                "/" => ("text/html; charset=utf-8", include_str!("ui/index.html")),
-                "/style.css" => ("text/css", include_str!("ui/style.css")),
-                "/app.js" => ("text/javascript", include_str!("ui/app.js")),
+                "/" => {
+                    return full(
+                        StatusCode::OK,
+                        PAGE.html.clone(),
+                        "text/html; charset=utf-8",
+                    );
+                }
                 "/worker.js" if matches!(self.access, Access::Pinned(_)) => {
                     ("text/javascript", include_str!("ui/worker.js"))
                 }
@@ -371,7 +398,7 @@ impl Dashboard {
             ),
         };
         if status == StatusCode::OK && status_request {
-            json["dashboard"] = serde_json::json!(*REVISION);
+            json["dashboard"] = serde_json::json!(PAGE.revision);
         }
         full(status, json.to_string(), "application/json")
     }
