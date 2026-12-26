@@ -299,6 +299,34 @@ class IndexTest {
         assertEquals(mapOf(original to "new"), readerFiles(root))
     }
 
+    @Test fun anUnrelatedFailedTransferCannotExposeLegacyEditsToCleanup() {
+        val original = "What?.epub"
+        val local = "What\uff1f.epub"
+        for (before in listOf(true, false)) {
+            val folder = "Books-$before"
+            val root = volume.resolve(folder)
+            val file = root.resolve(original)
+            Index(RuntimeEnvironment.getApplication()).use { index ->
+                val dest = index.bind(volume, folder, "original")
+                dest.records.record(book(original, "old".toByteArray()))
+                Files.write(file, (if (before) "new" else "old").toByteArray())
+                val other = if (before) "A" else "Z"
+                val books = listOf(other, original).sorted().map { book(it, "old".toByteArray()) }
+                assertThrows(IOException::class.java) {
+                    dest.synchronize(Manifest("original", books, emptySet()), false, {
+                        assertEquals(other, it.path)
+                        Files.write(file, "new".toByteArray())
+                        throw IOException("offline")
+                    }, {}, {})
+                }
+            }
+            sync(folder, mapOf(local to "old"))
+            assertEquals(mapOf(original to "new", local to "old"), readerFiles(root))
+            assertEquals(Counts(removed = 1), sync(folder, emptyMap()))
+            assertEquals(mapOf(original to "new"), readerFiles(root))
+        }
+    }
+
     @Test fun retryRepairsTheOldEditionAfterAnInterruptedSyncAndLaptopRollback() {
         val original = mapOf("book" to "good")
         val changes = listOf(book("book", "next".toByteArray()), book("moved", "good".toByteArray()))

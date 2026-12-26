@@ -146,6 +146,18 @@ class ReaderNamesTest {
         assertEquals("reader file", root.resolve("saved").readText())
     }
 
+    @Test fun resolvingATranslatedConflictCanStillReuseTheIndexedOriginal() {
+        val files = mapOf(source to "book")
+        put(source, "book")
+        records.record(book(source, "book".toByteArray()))
+        put(local, "note")
+        assertThrows(IllegalStateException::class.java) { sync(files) }
+        Files.move(root.resolve(local), root.resolve("saved"))
+        assertEquals(Counts(moved = 1), sync(files))
+        assertTrue(downloads.isEmpty())
+        assertEquals(mapOf(local to "book", "saved" to "note"), readerFiles(root))
+    }
+
     @Test fun movesOnlyVerifiedOriginalsAndLeavesTheirSidecarsInPlace() {
         val note = "$source.sdr/notes"
         val changed = "Two:.epub"
@@ -230,6 +242,19 @@ class ReaderNamesTest {
         assertEquals(Counts(downloaded = 1), sync(mapOf(source to "one")))
         assertEquals(mapOf(local to "one", source to "two"), readerFiles(root))
         assertEquals(setOf(local), records.entries().keys)
+    }
+
+    @Test fun obsoleteLegacyFilesAreRemovedOnlyIfTheirIndexedContentsStillMatch() {
+        val unchanged = "Obsolete?"
+        val uncertain = "Unknown:"
+        for (name in listOf(unchanged, uncertain)) {
+            put(name, "original")
+            records.record(book(name, "original".toByteArray()))
+        }
+        records.invalidate(uncertain)
+        assertEquals(Counts(removed = 1), sync(emptyMap()))
+        assertEquals(mapOf(uncertain to "original"), readerFiles(root))
+        assertTrue(records.entries().isEmpty())
     }
 
     @Test fun checkUtf8BytesAfterTranslationBeforeStartingAnyTransfer() {

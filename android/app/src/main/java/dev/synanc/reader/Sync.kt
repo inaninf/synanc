@@ -287,10 +287,11 @@ private class InstallPlan(private val destination: Destination, private val path
 
     fun reserveVacatedName(path: String) = reserve(path)
 
-    fun releaseMissing(path: String) = releaseMissing(listOf(path))
+    fun relinquish(path: String) = relinquish(listOf(path))
 
-    // A missing book has no journal. A surviving alias could claim a new file on retry.
-    fun releaseMissing(names: Collection<String>) = records.transaction {
+    // Reserve names as we give up ownership. A surviving alias must not
+    // claim a file that appears at a released name during a retry.
+    fun relinquish(names: Collection<String>) = records.transaction {
         for (path in names) {
             reserve(path)
             records.forget(path)
@@ -299,7 +300,7 @@ private class InstallPlan(private val destination: Destination, private val path
 
     fun authorize(path: String, indexedDigest: String?, target: Path, attrs: BasicFileAttributes?): InstallMode {
         if (attrs == null) {
-            if (indexedDigest == null) reserve(path) else releaseMissing(path)
+            if (indexedDigest == null) reserve(path) else relinquish(path)
             return InstallMode.CREATE
         }
         // A previous attempt may have installed this book before it stopped.
@@ -538,23 +539,34 @@ private fun Destination.reconcileSpellings(
             }
         }
         if (missing.isNotEmpty()) {
-            plan.releaseMissing(missing)
+            plan.relinquish(missing)
             for (path in missing) indexed.remove(path)
         }
     }
 }
 
-private fun Destination.retireCopy(path: String, newSpelling: String?, plan: InstallPlan): Boolean {
+private fun Destination.retireCopy(
+    path: String,
+    newSpelling: String?,
+    plan: InstallPlan,
+    matchesIndex: (Path, BasicFileAttributes) -> Boolean,
+): Boolean {
     val target = resolveBook(path)
     val attrs = attributes(target)
     if (attrs == null) {
-        plan.releaseMissing(path)
+        plan.relinquish(path)
         return false
     }
     require(attrs.isRegularFile) { "Managed path is no longer a file: $target" }
     // A case-only rename may still refer to the same file on this volume.
     if (newSpelling != null && Files.isSameFile(target, resolveBook(newSpelling))) {
         records.forget(path)
+        return false
+    }
+    // An interrupted upgrade may never have reached this original. The
+    // current snapshot alone cannot tell us whether the reader edited it.
+    if (readerPath(components(path)) != path && !matchesIndex(target, attrs)) {
+        plan.relinquish(path)
         return false
     }
 
@@ -612,7 +624,7 @@ internal fun Destination.synchronize(
         if (name in paths.files) continue
         checkRunning()
         if (ambiguousEnding(path) || layoutChanged(path, name, paths)) {
-            plan.releaseMissing(path)
+            plan.relinquish(path)
             entries.remove()
         } else if (name !in preserve && digest.isNotEmpty()) {
             moveSources.getOrPut(digest) { ArrayDeque() }.add(path)
@@ -627,7 +639,7 @@ internal fun Destination.synchronize(
             val source = resolveBook(from)
             val attrs = attributes(source)
             if (attrs == null) {
-                plan.releaseMissing(from)
+                plan.relinquish(from)
                 missingSources.add(from)
                 continue
             }
@@ -668,6 +680,9 @@ internal fun Destination.synchronize(
         val target = resolveBook(book.path, createParents = true)
         val attrs = attributes(target)
         val mode = plan.authorize(book.path, indexedDigest, target, attrs)
+        val original = paths.originalByLocalPath[book.path]
+        val matches = verified(target, book, attrs)
+        if (!matches && original != null && mode == InstallMode.ADOPT_OR_REPLACE) conflict(target)
         val candidate = migrationCandidates[book.path]
         if (candidate != null) {
             val source = if (mode == InstallMode.CREATE) originalCopy(candidate) else null
@@ -677,18 +692,16 @@ internal fun Destination.synchronize(
             }
             // Relinquish an unused legacy spelling before any download can
             // interrupt us. The next manifest may no longer mention it.
-            if (unmatched.remove(candidate.path) != null) plan.releaseMissing(candidate.path)
+            if (unmatched.remove(candidate.path) != null) plan.relinquish(candidate.path)
             started++
         }
-        if (verified(target, book, attrs)) {
+        if (matches) {
             if (!indexMatches) {
                 records.record(book)
                 counts.adopted++
             }
             continue
         }
-        val original = paths.originalByLocalPath[book.path]
-        if (original != null && mode == InstallMode.ADOPT_OR_REPLACE) conflict(target)
         // A failed recheck must survive a download error even if the laptop
         // later reverts to the edition still in the index.
         val invalidateBeforeDownload = mode == InstallMode.MANAGED && verifyAll
@@ -760,8 +773,12 @@ internal fun Destination.synchronize(
         if (path in missingSources) continue
         if (name in preserve) {
             records.forget(path)
-        } else if (retireCopy(path, newSpelling = paths.files[name], plan = plan)) {
-            counts.removed++
+        } else {
+            val removed = retireCopy(path, paths.files[name], plan) { target, attrs ->
+                val digest = unmatched.getValue(path)
+                digest.isNotEmpty() && verified(target, Book(path, attrs.size(), digest), attrs)
+            }
+            if (removed) counts.removed++
         }
     }
     plan.finish()
