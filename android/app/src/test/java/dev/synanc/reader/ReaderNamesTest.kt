@@ -130,6 +130,22 @@ class ReaderNamesTest {
         assertEquals(listOf("first"), downloads)
     }
 
+    @Test fun anOccupiedTranslationFromAnEarlierPlanStopsTheRetryBeforeDownloads() {
+        val files = mapOf("first" to "first", source to "story")
+        val books = files.map { (name, data) -> book(name, data.toByteArray()) }
+        assertThrows(IOException::class.java) {
+            Destination(root, stage, records).synchronize(Manifest("lib", books, emptySet()), false,
+                { throw IOException("offline") }, {}, {})
+        }
+        put(local, "reader file")
+        assertThrows(IllegalStateException::class.java) { sync(files) }
+        assertTrue(downloads.isEmpty())
+        assertEquals(mapOf(local to "reader file"), readerFiles(root))
+        Files.move(root.resolve(local), root.resolve("saved"))
+        assertEquals(Counts(downloaded = 2), sync(files))
+        assertEquals("reader file", root.resolve("saved").readText())
+    }
+
     @Test fun movesOnlyVerifiedOriginalsAndLeavesTheirSidecarsInPlace() {
         val note = "$source.sdr/notes"
         val changed = "Two:.epub"

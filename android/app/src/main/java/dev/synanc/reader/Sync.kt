@@ -237,8 +237,10 @@ private class InstallPlan(private val destination: Destination, private val path
         creations.getOrPut(paths.key(path)) { mutableListOf() }.add(PlannedCreation(path))
     }
 
-    fun pathsToCheck(books: List<Book>, indexed: Set<String>) =
-        books.filter { it.path !in indexed && !planned(it.path) }
+    fun pathsToCheck(indexed: Set<String>) = paths.books.filter {
+        // A translated name may have become occupied since the previous attempt.
+        it.path !in indexed && (!planned(it.path) || it.path in paths.originalByLocalPath)
+    }
 
     fun migrationCandidates(indexed: Map<String, String>, verifyAll: Boolean): Map<String, Book> {
         if (paths.originalByLocalPath.isEmpty()) return emptyMap()
@@ -263,6 +265,7 @@ private class InstallPlan(private val destination: Destination, private val path
             checkRunning()
             checking(index + 1, book.path)
             if (attributes(destination.resolveBook(book.path)) == null) {
+                if (planned(book.path)) continue
                 additions.add(book.path)
                 remember(book.path)
             } else if (book.path in paths.originalByLocalPath) {
@@ -636,7 +639,7 @@ internal fun Destination.synchronize(
 
     // Each old path outside the manifest will be handled once, either by a move or by
     // cleanup. Discovering which during verification leaves the overall total unchanged.
-    val checks = plan.pathsToCheck(paths.books, unmatched.keys)
+    val checks = plan.pathsToCheck(unmatched.keys)
     val migrationCandidates = plan.migrationCandidates(unmatched, verifyAll)
     val unindexed = migrationCandidates.values.count { it.path !in unmatched }
     val filesToSync = paths.books.count { verifyAll || unmatched[it.path] != it.sha256 }
