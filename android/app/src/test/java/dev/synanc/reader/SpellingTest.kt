@@ -58,6 +58,19 @@ class SpellingTest {
         assertEquals("after intent", failure.message)
     }
 
+    @Test fun translatedNamesAlsoRespectTheCardsCaseRules() = onCard { card ->
+        val files = listOf("Shelf:/one", "shelf\uff1a/two").map { book(it, byteArrayOf()) }
+        card.openIndex { destination ->
+            val error = assertThrows(IllegalArgumentException::class.java) {
+                destination.synchronize(Manifest("library", files, emptySet()), false,
+                    { error("unexpected download") }, {}, {})
+            }
+            assertTrue(error.message.orEmpty().contains("Shelf:"))
+            assertTrue(error.message.orEmpty().contains("shelf\uff1a"))
+            assertTrue(destination.records.plannedCreations().isEmpty())
+        }
+    }
+
     @Test fun retryAndRollbackAfterCaseOnlyRenames() {
         for (interruptFirst in listOf(false, true)) for (rollback in listOf(false, true)) {
             onCard { card ->

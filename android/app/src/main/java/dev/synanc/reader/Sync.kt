@@ -58,8 +58,6 @@ internal data class Counts(
     var moved: Int = 0,
 )
 
-private val digestPattern = Regex("[0-9a-f]{64}")
-
 internal fun components(path: String): List<String> {
     val parts = path.split('/')
     require(parts.none { it.isEmpty() || it == "." || it == ".." || '\u0000' in it }) {
@@ -119,69 +117,6 @@ private fun Destination.bookPath(path: String, createParents: Boolean = false): 
 
 private fun Destination.resolveBook(path: String, createParents: Boolean = false): Path =
     requireNotNull(bookPath(path, createParents)) { "Expected a directory above ${root.resolve(path)}" }
-
-private class ManifestPaths(
-    val files: Map<String, String>,
-    val directories: Map<String, String>,
-    val ignored: Set<String>,
-    val key: (String) -> String,
-) {
-    fun fileAbove(name: String): String? {
-        var slash = name.indexOf('/')
-        while (slash >= 0) {
-            files[name.substring(0, slash)]?.let { return it }
-            slash = name.indexOf('/', slash + 1)
-        }
-        return null
-    }
-}
-
-// Pairing has no destination yet. Check the wire names before saving a
-// connection, then apply the destination's own collision rules at sync time.
-internal fun Manifest.validate() {
-    validatePaths(this, null) { it }
-}
-
-private fun validatePaths(manifest: Manifest, stage: Path?, key: (String) -> String): ManifestPaths {
-    val reserved = stage?.let { key(it.fileName.toString()) }
-    fun partsOf(path: String): List<String> {
-        require(Normalizer.isNormalized(path, Normalizer.Form.NFC) &&
-            (!path.any { it.isSurrogate() } || Charsets.UTF_8.newEncoder().canEncode(path))) {
-            "Expected an NFC Unicode path"
-        }
-        val parts = components(path)
-        require(key(parts.first()) != reserved) { "Reserved staging directory" }
-        return parts
-    }
-
-    val files = HashMap<String, String>()
-    val directories = HashMap<String, String>()
-    val ignored = HashSet<String>()
-    for (path in manifest.ignored) {
-        partsOf(path)
-        ignored.add(key(path))
-    }
-    for (book in manifest.files) {
-        val parts = partsOf(book.path)
-        require(book.size >= 0 && digestPattern.matches(book.sha256)) { "Invalid entry for ${book.path}" }
-        var prefix = ""
-        for (part in parts) {
-            prefix = if (prefix.isEmpty()) part else "$prefix/$part"
-            val spelling = key(prefix)
-            val prior = files[spelling] ?: directories[spelling]
-            require(prior == null || prior == prefix) { "Paths differ only in case: $prior and $prefix" }
-            if (prefix == book.path) {
-                // Ignored names refer to former files. A visible directory can reuse a name.
-                require(spelling !in ignored) { "Ignored path overlaps $prefix" }
-                require(files.put(spelling, prefix) == null && spelling !in directories) { "Conflicting path: $prefix" }
-            } else {
-                require(spelling !in files) { "File used as a directory: $prefix" }
-                directories[spelling] = prefix
-            }
-        }
-    }
-    return ManifestPaths(files, directories, ignored, key)
-}
 
 internal fun hex(bytes: ByteArray): String {
     val digits = "0123456789abcdef"
@@ -271,17 +206,24 @@ private class InstallPlan(private val destination: Destination, private val path
         candidates: List<Book>,
         checkRunning: () -> Unit,
         checking: (Int, String) -> Unit,
-    ) {
+    ): List<Book> {
         val additions = mutableListOf<String>()
+        val existingTranslations = mutableSetOf<String>()
         for ((index, book) in candidates.withIndex()) {
             checkRunning()
             checking(index + 1, book.path)
             if (attributes(destination.resolveBook(book.path)) == null) {
                 additions.add(book.path)
                 remember(book.path)
+            } else if (book.path in paths.originals) {
+                existingTranslations.add(book.path)
             }
         }
         if (additions.isNotEmpty()) records.planCreations(additions)
+        // Detect unrelated reader files at translated names before starting transfers.
+        if (existingTranslations.isEmpty()) return paths.books
+        val (existing, rest) = paths.books.partition { it.path in existingTranslations }
+        return existing + rest
     }
 
     private fun reserve(path: String) {
@@ -599,7 +541,7 @@ internal fun Destination.synchronize(
         progress(Progress(SyncPhase.RECOVERY, 1, 1, book.path, book.size, overallPercent = 0))
         verified(path, book, attrs)
     }
-    if (recovered != null && recovered in manifest.files) counts.adopted++
+    if (recovered != null && recovered in paths.books) counts.adopted++
     val unmatched = records.entries().toMutableMap()
     if (foldCase) reconcileSpellings(unmatched, paths, plan, checkRunning)
     val moveSources = HashMap<String, ArrayDeque<String>>()
@@ -636,9 +578,9 @@ internal fun Destination.synchronize(
 
     // Each old path outside the manifest will be handled once, either by a move or by
     // cleanup. Discovering which during verification leaves the overall total unchanged.
-    val checks = plan.pathsToCheck(manifest.files, unmatched.keys)
-    val filesToSync = manifest.files.count { verifyAll || unmatched[it.path] != it.sha256 }
-    val oldPaths = unmatched.size - manifest.files.count { it.path in unmatched }
+    val checks = plan.pathsToCheck(paths.books, unmatched.keys)
+    val filesToSync = paths.books.count { verifyAll || unmatched[it.path] != it.sha256 }
+    val oldPaths = unmatched.size - paths.books.count { it.path in unmatched }
     val totalWork = checks.size.toLong() + filesToSync + oldPaths
     var started = 0L
     fun begin(phase: SyncPhase, position: Int, total: Int, path: String, size: Long = 0) {
@@ -647,13 +589,13 @@ internal fun Destination.synchronize(
         progress(Progress(phase, position, total, path, size, percent))
         started++
     }
-    plan.prepare(checks, checkRunning) { position, path ->
+    val books = plan.prepare(checks, checkRunning) { position, path ->
         begin(SyncPhase.PATHS, position, checks.size, path)
     }
     Files.deleteIfExists(partial)
     val moves = mutableListOf<PendingMove>()
     var position = 0
-    for (book in manifest.files) {
+    for (book in books) {
         checkRunning()
         val indexedDigest = unmatched.remove(book.path)
         val indexMatches = indexedDigest == book.sha256
@@ -670,6 +612,8 @@ internal fun Destination.synchronize(
             }
             continue
         }
+        val original = paths.originals[book.path]
+        if (original != null && mode == InstallMode.ADOPT_OR_REPLACE) conflict(target)
         // A failed recheck must survive a download error even if the laptop
         // later reverts to the edition still in the index.
         val invalidateBeforeDownload = mode == InstallMode.MANAGED && verifyAll
@@ -684,7 +628,7 @@ internal fun Destination.synchronize(
         }
         try {
             val downloadMatches = timings.measure(Step.DOWNLOAD) {
-                openBlob(book).use { input ->
+                openBlob(original ?: book).use { input ->
                     Files.newOutputStream(partial, CREATE_NEW, WRITE).use { output ->
                         verifyContents(input, book, buffer, checkRunning, timings, copyTo = output)
                     }

@@ -407,6 +407,35 @@ class ServerTest {
         }
     }
 
+    @Test(timeout = 30_000) fun filenameTranslationIsLocalToTheReader() {
+        val library = temp.newFolder("source").toPath()
+        val root = temp.newFolder("reader").toPath()
+        val dest = Destination(root, Files.createTempDirectory(root, ".synanc-"), MemoryRecords())
+        val path = "Shelf: I/Part: 1.epub"
+        val local = "Shelf\uff1a I/Part\uff1a 1.epub"
+        val source = library.resolve(path)
+        Files.createDirectories(source.parent)
+        source.toFile().writeText("one")
+        Server(serverExecutable(), library, temp.newFolder("state").toPath()).use { server ->
+            val remote = server.remote()
+            fun sync() = dest.synchronize(remote.manifest(), false, remote::blob, {}, {})
+            assertEquals(path, remote.manifest().files.single().path)
+            assertEquals(Counts(downloaded = 1), sync())
+            assertEquals(mapOf(local to "one"), readerFiles(root))
+            val rules = library.resolve(".synancignore").toFile()
+            rules.writeText("*:*\n")
+            assertEquals(setOf(path), remote.manifest().ignored)
+            assertEquals(Counts(), sync())
+            assertTrue(dest.records.entries().isEmpty())
+            rules.writeText("")
+            assertEquals(Counts(adopted = 1), sync())
+            assertEquals("one", source.toFile().readText())
+            source.toFile().writeText("updated")
+            assertEquals(Counts(downloaded = 1), sync())
+            assertEquals(mapOf(local to "updated"), readerFiles(root))
+        }
+    }
+
     @Test(timeout = 30_000) fun ignoredFormerFileCanBeAVisibleDirectory() {
         val library = temp.newFolder("source").toPath()
         val shelf = library.resolve("Shelf")
