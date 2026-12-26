@@ -215,4 +215,12 @@ class ReaderNamesTest {
         assertEquals(Counts(downloaded = 1), sync(mapOf(fits to "story")))
         assertEquals("story", root.resolve("\uff1a".repeat(85)).readText())
     }
+
+    @Test fun aValidTranslatedNameCanHaveAnOverlongDecomposedSpelling() {
+        val stem = "\u00e9".repeat(126)
+        val files = mapOf("$stem:" to "story")
+        assertEquals(Counts(downloaded = 1), sync(files))
+        assertEquals("story", root.resolve("$stem\uff1a").readText())
+        assertEquals(Counts(), sync(files, recheck = true))
+    }
 }

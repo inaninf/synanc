@@ -78,7 +78,7 @@ private fun childPath(parent: Path, name: String): Path {
     val child = parent.resolve(name)
     if (name.any { it.code >= 128 }) {
         val decomposed = Normalizer.normalize(name, Normalizer.Form.NFD)
-        if (decomposed != name) {
+        if (decomposed != name && decomposed.toByteArray().size <= MAX_NAME_BYTES) {
             val alternate = parent.resolve(decomposed)
             if (attributes(alternate) != null) {
                 if (attributes(child) == null) return alternate
