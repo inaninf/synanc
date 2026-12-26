@@ -3,6 +3,7 @@ use anyhow::Context;
 use rustls::pki_types::{CertificateDer, pem::PemObject};
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 fn job(fixture: &Fixture) -> PathBuf {
@@ -33,6 +34,13 @@ struct Pinned {
 }
 
 impl Pinned {
+    fn connected(fixture: &Fixture) -> Result<(Self, String)> {
+        let (ui, code) = Self::setup(fixture)?;
+        let access: Value = serde_json::from_str(&ui.post("authorize", &code, 200)?)?;
+        let token = access["token"].as_str().context("missing browser token")?;
+        Ok((ui, token.to_owned()))
+    }
+
     fn setup(fixture: &Fixture) -> Result<(Self, String)> {
         let mut setup = Running(
             fixture
@@ -175,10 +183,8 @@ fn revoking_a_browser_during_upload_prevents_the_pending_edit() -> Result<()> {
     let fixture = Fixture::new()?;
     let library = "Reader's books & notes";
     fixture.success(&["install", library])?;
-    let (ui, code) = Pinned::setup(&fixture)?;
-    let access: Value = serde_json::from_str(&ui.post("authorize", &code, 200)?)?;
-    let token = access["token"].as_str().unwrap();
-    let mut rules: Value = serde_json::from_str(&ui.post("rules", token, 200)?)?;
+    let (ui, token) = Pinned::connected(&fixture)?;
+    let mut rules: Value = serde_json::from_str(&ui.post("rules", &token, 200)?)?;
     rules["text"] = "*.epub\n".into();
     let body = rules.to_string();
 
@@ -262,16 +268,14 @@ fn removing_a_dashboard_with_a_missing_profile_retires_the_live_browser() -> Res
     for remove in [&["ui", "--unpin"][..], &["uninstall"][..]] {
         let fixture = Fixture::new()?;
         fixture.success(&["install", "Reader's books & notes"])?;
-        let (ui, code) = Pinned::setup(&fixture)?;
-        let access: Value = serde_json::from_str(&ui.post("authorize", &code, 200)?)?;
-        let token = access["token"].as_str().unwrap();
-        ui.post("status", token, 200)?;
+        let (ui, token) = Pinned::connected(&fixture)?;
+        ui.post("status", &token, 200)?;
 
         // The running process has loaded its key already. Losing the file
         // must not let that process continue accepting the browser's key.
         fs::remove_file(fixture.state().join("dashboard.json"))?;
         fixture.success(remove)?;
-        ui.post("status", token, 401)?;
+        ui.post("status", &token, 401)?;
         assert!(!fixture.state().join("dashboard-access.json").exists());
         assert!(!job(&fixture).exists());
     }
@@ -282,24 +286,31 @@ fn removing_a_dashboard_with_a_missing_profile_retires_the_live_browser() -> Res
 fn upgrading_keeps_an_existing_browser_and_binds_subsequent_codes() -> Result<()> {
     let fixture = Fixture::new()?;
     fixture.success(&["install", "Reader's books & notes"])?;
-    let (ui, code) = Pinned::setup(&fixture)?;
-    let access: Value = serde_json::from_str(&ui.post("authorize", &code, 200)?)?;
-    let token = access["token"].as_str().unwrap();
+    let (ui, token) = Pinned::connected(&fixture)?;
 
     // Recreate the access file written by the initial dashboard release.
     let path = fixture.state().join("dashboard-access.json");
-    let mut record: Value = serde_json::from_slice(&fs::read(&path)?)?;
-    record.as_object_mut().unwrap().remove("dashboard");
+    let digest: [u8; 32] = Sha256::digest(token.as_bytes()).into();
+    let record = serde_json::json!({"browser": digest, "offer": null});
     fs::write(&path, serde_json::to_vec(&record)?)?;
     drop(ui);
     fixture.success(&["install"])?;
     let ui = Pinned::launch(&fixture)?;
     fixture.success(&["ui", "--no-open"])?;
-    ui.post("status", token, 200)?;
+    ui.post("status", &token, 200)?;
     let setup = fixture.success(&["ui", "--pin", "--no-open"])?;
-    ui.post("status", token, 200)?;
+    ui.post("status", &token, 200)?;
+    // The original release ignores unknown fields, including the dashboard
+    // identity. It must see neither a usable code nor a browser credential.
+    let check_legacy_access_is_empty = || -> Result<()> {
+        let record: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        ensure!(record["offer"].is_null() && record["browser"].is_null());
+        Ok(())
+    };
+    check_legacy_access_is_empty()?;
     ui.post("authorize", browser_code(&setup)?, 200)?;
-    ui.post("status", token, 401)?;
+    check_legacy_access_is_empty()?;
+    ui.post("status", &token, 401)?;
     Ok(())
 }
 
@@ -323,12 +334,11 @@ fn a_retiring_dashboard_cannot_use_its_replacements_setup_code_or_grant() -> Res
 fn a_new_dashboard_never_inherits_a_previous_browsers_grant() -> Result<()> {
     let fixture = Fixture::new()?;
     fixture.success(&["install", "Reader's books & notes"])?;
-    let (ui, code) = Pinned::setup(&fixture)?;
-    let access: Value = serde_json::from_str(&ui.post("authorize", &code, 200)?)?;
+    let (ui, token) = Pinned::connected(&fixture)?;
     drop(ui);
     fs::remove_file(fixture.state().join("dashboard.json"))?;
     fs::remove_file(job(&fixture))?;
     let (replacement, _) = Pinned::setup(&fixture)?;
-    replacement.post("status", access["token"].as_str().unwrap(), 401)?;
+    replacement.post("status", &token, 401)?;
     Ok(())
 }

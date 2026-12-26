@@ -29,7 +29,11 @@ struct Identity {
 #[derive(Default, Deserialize, Serialize)]
 struct Access {
     dashboard: Option<Identity>,
+    // The first dashboard release ignores the identity. Read its old
+    // records on upgrade, but leave those fields empty for a retiring job.
+    #[serde(rename = "bound_offer", alias = "offer")]
     offer: Option<Offer>,
+    #[serde(rename = "bound_browser", alias = "browser")]
     browser: Option<[u8; 32]>,
 }
 
@@ -150,18 +154,44 @@ pub fn revoke(state: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
+    fn fixture(state: &Path, port: u16, fingerprint: &str) -> Grants {
+        Grants {
+            state: state.into(),
+            dashboard: Identity {
+                port,
+                fingerprint: fingerprint.into(),
+            },
+        }
+    }
+
+    #[test]
+    fn only_the_matching_port_and_certificate_can_use_a_grant() -> Result<()> {
+        let state = tempfile::Builder::new()
+            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .tempdir()?;
+        let active = fixture(state.path(), 1234, "current");
+        let others = [
+            fixture(state.path(), 1235, "current"),
+            fixture(state.path(), 1234, "previous"),
+        ];
+        let code = active.offer()?;
+        for other in &others {
+            assert!(other.redeem(code.as_bytes())?.is_none());
+        }
+        let token = active.redeem(code.as_bytes())?.unwrap();
+        for other in &others {
+            assert!(!other.authorized(token.as_bytes())?);
+        }
+        assert!(active.authorized(token.as_bytes())?);
+        Ok(())
+    }
+
     #[test]
     fn rejected_expired_offers_stay_expired_after_a_clock_correction() -> Result<()> {
         let state = tempfile::Builder::new()
             .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
             .tempdir()?;
-        let grants = Grants {
-            state: state.path().into(),
-            dashboard: Identity {
-                port: 1234,
-                fingerprint: "fixture".into(),
-            },
-        };
+        let grants = fixture(state.path(), 1234, "fixture");
         let original = grants.offer()?;
         let token = grants.redeem(original.as_bytes())?.unwrap();
         for offset in [LIFETIME as i64, -1] {
