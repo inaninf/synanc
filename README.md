@@ -92,7 +92,8 @@ first. Keep the current reader app and pairing.
 The URL contains no secret. Firefox saves a separate credential in site storage for that
 HTTPS address and port. Anyone using this Firefox profile can manage synanc. Connecting a
 new profile replaces the previous one. To revoke access and any unused setup code, run
-`synanc ui --revoke`. To reconnect after revocation or clearing site data, run
+`synanc ui --revoke`. Synanc rejects requests that are still uploading when you revoke
+access. Actions already accepted can finish. To reconnect after revocation or clearing site data, run
 `synanc ui --pin --no-open` and paste the new code into the dashboard.
 
 The tab stays usable when the reader service is stopped. If Firefox starts before the

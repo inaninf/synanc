@@ -88,6 +88,28 @@ enum Access {
     Pinned(PathBuf),
 }
 
+impl Access {
+    fn check(&self, key: &[u8]) -> Result<(), StatusCode> {
+        match self {
+            Self::Temporary {
+                key: expected,
+                last_use,
+            } => {
+                if !bool::from(key.ct_eq(expected.as_bytes())) {
+                    return Err(StatusCode::UNAUTHORIZED);
+                }
+                last_use.send_replace(Instant::now());
+                Ok(())
+            }
+            Self::Pinned(state) => match dashboard::authorized(state, key) {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(StatusCode::UNAUTHORIZED),
+                Err(_) => Err(StatusCode::SERVICE_UNAVAILABLE),
+            },
+        }
+    }
+}
+
 struct Dashboard {
     host: String,
     origin: String,
@@ -277,17 +299,18 @@ impl Dashboard {
     }
 
     async fn route(&self, req: Request<Incoming>) -> Response<Body> {
-        let hosts = req.headers().get_all(HOST);
+        let (req, body) = req.into_parts();
+        let hosts = req.headers.get_all(HOST);
         let mut hosts = hosts.iter();
         if hosts.next().is_none_or(|h| h != self.host.as_str())
             || hosts.next().is_some()
-            || req.uri().authority().is_some()
-            || req.uri().query().is_some()
+            || req.uri.authority().is_some()
+            || req.uri.query().is_some()
         {
             return error(StatusCode::FORBIDDEN);
         }
-        let path = req.uri().path();
-        if req.method() == Method::GET {
+        let path = req.uri.path();
+        if req.method == Method::GET {
             let (mime, data) = match path {
                 "/" => {
                     return full(
@@ -305,10 +328,10 @@ impl Dashboard {
             };
             return full(StatusCode::OK, data, mime);
         }
-        if req.method() != Method::POST || !path.starts_with("/api/") {
+        if req.method != Method::POST || !path.starts_with("/api/") {
             return error(StatusCode::METHOD_NOT_ALLOWED);
         }
-        let mut origins = req.headers().get_all(ORIGIN).iter();
+        let mut origins = req.headers.get_all(ORIGIN).iter();
         if origins
             .next()
             .is_none_or(|origin| origin != self.origin.as_str())
@@ -316,7 +339,7 @@ impl Dashboard {
         {
             return error(StatusCode::FORBIDDEN);
         }
-        let mut auth = req.headers().get_all(AUTHORIZATION).iter();
+        let mut auth = req.headers.get_all(AUTHORIZATION).iter();
         let Some(key) = auth
             .next()
             .and_then(|value| value.as_bytes().strip_prefix(b"Bearer "))
@@ -326,35 +349,24 @@ impl Dashboard {
         if auth.next().is_some() {
             return error(StatusCode::UNAUTHORIZED);
         }
-        match &self.access {
-            Access::Temporary {
-                key: expected,
-                last_use,
-            } => {
-                if !bool::from(key.ct_eq(expected.as_bytes())) {
-                    return error(StatusCode::UNAUTHORIZED);
-                }
-                last_use.send_replace(Instant::now());
+        if let Access::Pinned(state) = &self.access
+            && path == "/api/authorize"
+        {
+            if body.size_hint().exact() != Some(0) {
+                return error(StatusCode::BAD_REQUEST);
             }
-            Access::Pinned(state) if path == "/api/authorize" => {
-                if req.body().size_hint().exact() != Some(0) {
-                    return error(StatusCode::BAD_REQUEST);
-                }
-                return match dashboard::redeem(state, key) {
-                    Ok(Some(token)) => full(
-                        StatusCode::OK,
-                        serde_json::json!({"token": token}).to_string(),
-                        "application/json",
-                    ),
-                    Ok(None) => error(StatusCode::UNAUTHORIZED),
-                    Err(_) => error(StatusCode::SERVICE_UNAVAILABLE),
-                };
-            }
-            Access::Pinned(state) => match dashboard::authorized(state, key) {
-                Ok(true) => (),
-                Ok(false) => return error(StatusCode::UNAUTHORIZED),
-                Err(_) => return error(StatusCode::SERVICE_UNAVAILABLE),
-            },
+            return match dashboard::redeem(state, key) {
+                Ok(Some(token)) => full(
+                    StatusCode::OK,
+                    serde_json::json!({"token": token}).to_string(),
+                    "application/json",
+                ),
+                Ok(None) => error(StatusCode::UNAUTHORIZED),
+                Err(_) => error(StatusCode::SERVICE_UNAVAILABLE),
+            };
+        }
+        if let Err(status) = self.access.check(key) {
+            return error(status);
         }
         let status_request = path == "/api/status";
         let pairing = match path {
@@ -365,7 +377,7 @@ impl Dashboard {
         };
         let result = if path == "/api/save-rules" || pairing.is_some() {
             if req
-                .headers()
+                .headers
                 .get(CONTENT_TYPE)
                 .is_none_or(|h| h != "application/json")
             {
@@ -376,12 +388,17 @@ impl Dashboard {
             } else {
                 2 * 1024 * 1024
             };
-            let body = Limited::new(req.into_body(), limit).collect();
+            let body = Limited::new(body, limit).collect();
             let bytes = match tokio::time::timeout(Duration::from_secs(5), body).await {
                 Err(_) => return error(StatusCode::REQUEST_TIMEOUT),
                 Ok(Err(_)) => return error(StatusCode::PAYLOAD_TOO_LARGE),
                 Ok(Ok(body)) => body.to_bytes(),
             };
+            // Revocation or a new browser login can take effect while we
+            // wait for the edit or pairing request to finish uploading.
+            if let Err(status) = self.access.check(key) {
+                return error(status);
+            }
             if let Some(action) = pairing {
                 let Ok(id) = serde_json::from_slice::<String>(&bytes) else {
                     return error(StatusCode::BAD_REQUEST);
@@ -394,7 +411,7 @@ impl Dashboard {
                 self.controls.save_rules(rules).await
             }
         } else {
-            if req.body().size_hint().exact() != Some(0) {
+            if body.size_hint().exact() != Some(0) {
                 return error(StatusCode::BAD_REQUEST);
             }
             self.controls.action(path).await

@@ -17,6 +17,15 @@ fn job(fixture: &Fixture) -> PathBuf {
     }
 }
 
+fn browser_code(output: &str) -> Result<&str> {
+    output
+        .lines()
+        .find(|s| s.starts_with("One-time browser code"))
+        .and_then(|s| s.split_once(": "))
+        .map(|(_, code)| code)
+        .context("missing browser code")
+}
+
 struct Pinned {
     _service: Running,
     address: SocketAddr,
@@ -46,13 +55,7 @@ impl Pinned {
         ensure!(setup.0.wait()?.success());
         let url = format!("https://{}/", dashboard.address);
         ensure!(out.lines().next() == Some(url.as_str()));
-        let code = out
-            .lines()
-            .find(|s| s.starts_with("One-time browser code"))
-            .and_then(|s| s.split_once(": "))
-            .context("missing browser code")?
-            .1;
-        Ok((dashboard, code.to_owned()))
+        Ok((dashboard, browser_code(&out)?.to_owned()))
     }
 
     fn launch(fixture: &Fixture) -> Result<Self> {
@@ -91,11 +94,15 @@ impl Pinned {
         self.request(path, &headers, status)
     }
 
-    fn request(&self, path: &str, headers: &str, status: u16) -> Result<String> {
+    fn connect(&self) -> Result<StreamOwned<ClientConnection, TcpStream>> {
         let tls = ClientConnection::new(self.tls.clone(), self.address.ip().into())?;
         let socket = TcpStream::connect(self.address)?;
         socket.set_read_timeout(Some(Duration::from_secs(5)))?;
-        let mut stream = StreamOwned::new(tls, socket);
+        Ok(StreamOwned::new(tls, socket))
+    }
+
+    fn request(&self, path: &str, headers: &str, status: u16) -> Result<String> {
+        let mut stream = self.connect()?;
         write!(
             stream,
             "POST /api/{path} HTTP/1.1\r\n{headers}Content-Length: 0\r\nConnection: close\r\n\r\n"
@@ -151,13 +158,7 @@ fn a_code_authorizes_one_browser_independently_of_the_reader() -> Result<()> {
     let commands = fs::read_to_string(fixture.root().join("actions"))?;
     let additional = commands.strip_prefix(&before).unwrap();
     assert!(!additional.contains("bootout") && !additional.contains("restart"));
-    let replacement = setup
-        .lines()
-        .find(|s| s.starts_with("One-time browser code"))
-        .unwrap()
-        .split_once(": ")
-        .unwrap()
-        .1;
+    let replacement = browser_code(&setup)?;
     ui.post("status", token, 200)?;
     let next: Value = serde_json::from_str(&ui.post("authorize", replacement, 200)?)?;
     ui.post("status", token, 401)?;
@@ -166,6 +167,42 @@ fn a_code_authorizes_one_browser_independently_of_the_reader() -> Result<()> {
     fixture.success(&["ui", "--revoke"])?;
     ui.post("status", current, 401)?;
     assert_eq!(reader, fixture.success(&["pairing", "--print-only"])?);
+    Ok(())
+}
+
+#[test]
+fn revoking_a_browser_during_upload_prevents_the_pending_edit() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let library = "Reader's books & notes";
+    fixture.success(&["install", library])?;
+    let (ui, code) = Pinned::setup(&fixture)?;
+    let access: Value = serde_json::from_str(&ui.post("authorize", &code, 200)?)?;
+    let token = access["token"].as_str().unwrap();
+    let mut rules: Value = serde_json::from_str(&ui.post("rules", token, 200)?)?;
+    rules["text"] = "*.epub\n".into();
+    let body = rules.to_string();
+
+    // Wait until the server accepts the headers, then revoke before
+    // the browser finishes submitting the edit.
+    let host = ui.address;
+    let mut stream = ui.connect()?;
+    write!(
+        stream,
+        "POST /api/save-rules HTTP/1.1\r\nHost: {host}\r\nOrigin: https://{host}\r\n\
+         Authorization: Bearer {token}\r\nContent-Type: application/json\r\n\
+         Expect: 100-continue\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    )?;
+    const CONTINUE: &[u8] = b"HTTP/1.1 100 Continue\r\n\r\n";
+    let mut ack = [0; CONTINUE.len()];
+    stream.read_exact(&mut ack)?;
+    assert_eq!(&ack, CONTINUE);
+    fixture.success(&["ui", "--revoke"])?;
+    stream.write_all(body.as_bytes())?;
+    let mut response = String::new();
+    stream.read_to_string(&mut response)?;
+    assert!(!fixture.root().join(library).join(".synancignore").exists());
+    assert!(response.starts_with("HTTP/1.1 401 "));
     Ok(())
 }
 
