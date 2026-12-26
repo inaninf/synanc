@@ -1,6 +1,7 @@
 package dev.synanc.reader
 
 import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -273,6 +274,23 @@ class ReaderNamesTest {
         val files = mapOf("$stem:" to "story")
         assertEquals(Counts(downloaded = 1), sync(files))
         assertEquals("story", root.resolve("$stem\uff1a").readText())
+        assertEquals(Counts(), sync(files, recheck = true))
+    }
+
+    @Test fun aValidTranslatedPathCanHaveAnOverlongDecomposedSpelling() {
+        // Exercise the actual Linux path limit. Other hosts can have shorter limits.
+        assumeTrue(System.getProperty("os.name") == "Linux")
+        val leaf = "\u00e9\uff1a"
+        val remaining = 4095 - root.resolve(leaf).toString().toByteArray().size
+        val prefix = (0 until 17).joinToString("/") { i ->
+            val bytes = remaining / 17 + if (i < remaining % 17) 1 else 0
+            "x".repeat(bytes - 1) // One byte per separator.
+        }
+        val target = root.resolve("$prefix/$leaf")
+        assertEquals(4095, target.toString().toByteArray().size)
+        val files = mapOf("$prefix/\u00e9:" to "story")
+        assertEquals(Counts(downloaded = 1), sync(files))
+        assertEquals("story", target.readText())
         assertEquals(Counts(), sync(files, recheck = true))
     }
 

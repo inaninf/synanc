@@ -6,7 +6,7 @@ import java.text.Normalizer
 
 private val digestPattern = Regex("[0-9a-f]{64}")
 internal const val MAX_NAME_BYTES = 255
-private const val MAX_PATH_BYTES = 4095 // Leave room for the terminating NUL in PATH_MAX.
+internal const val MAX_PATH_BYTES = 4095 // Leave room for the terminating NUL in PATH_MAX.
 
 // MediaProvider checks every component of a rename destination, even with
 // all-files access. Use full-width punctuation and Unicode control pictures.
