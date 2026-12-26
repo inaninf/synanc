@@ -103,6 +103,10 @@ dashboard, a local service worker shows a waiting page and retries. It never cac
 data or queues actions. If you disabled service workers, reload the tab after login.
 If a connection drops during an action, check the result before trying again.
 
+The first pinned dashboard loaded its script separately. If its controls stay unresponsive
+after an upgrade, reload the tab once. Firefox keeps the existing browser access. Newer
+versions include the reconnect code in the page itself.
+
 Run `synanc ui` to reopen the same address and verify its certificate. If you get another
 certificate warning, check the fingerprint again before proceeding. If the port is in use
 or the ten-year certificate expires, close the old tab, run `synanc ui --unpin` and repeat

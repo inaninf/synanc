@@ -457,6 +457,18 @@ def check_pinned(browser, state):
     ui.terminate()
     ui.wait(timeout=5)
     after = commands.read_text()
+
+    # The first release had no reconnect code if its script request
+    # failed during restart. A normal reload must keep browser access.
+    load_previous_document(browser, state, url, missing_script=True)
+    ui = launch()
+    browser.wait("fetch('/style.css').then(r => r.ok, () => false)")
+    assert browser.js("return document.title === 'Initial dashboard'")
+    browser.command("Refresh")
+    browser.wait("el('state')?.textContent === 'Not ready'")
+    ui.terminate()
+    ui.wait(timeout=5)
+
     load_previous_document(browser, state, url)
     ui = launch()
     browser.wait("fetch('/style.css').then(r => r.ok, () => false)")
@@ -594,13 +606,18 @@ def previous_dashboard(state, document, policy, *, interrupt=None):
     return serve_fixture(profile["port"], context, Previous)
 
 
-def load_previous_document(browser, state, url):
+def load_previous_document(browser, state, url, *, missing_script=False):
     # Reproduce the first release's external script policy. Give the old
     # worker a distinct URL so we can observe which one controls the tab.
     policy = "default-src 'none'; script-src 'self'; connect-src 'self'; worker-src 'self'; style-src 'self'"
-    with previous_dashboard(state, "<!doctype html><title>Initial dashboard</title>", policy):
+    document = "<!doctype html><title>Initial dashboard</title>"
+    if missing_script:
+        document += '<script src="/app.js" defer></script>'
+    with previous_dashboard(state, document, policy):
         browser.command("Navigate", url=url)
         browser.wait("document.title === 'Initial dashboard'")
+        if missing_script:
+            browser.wait("performance.getEntriesByName(location.origin + '/app.js').length === 1")
         browser.js("return navigator.serviceWorker.register('/previous-worker.js').then(() => true)")
         browser.wait("navigator.serviceWorker.controller?.scriptURL.endsWith('/previous-worker.js')")
 
