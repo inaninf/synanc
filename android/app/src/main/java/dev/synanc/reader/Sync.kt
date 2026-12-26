@@ -332,8 +332,12 @@ private class InstallPlan(private val destination: Destination, private val path
         }
     }
 
-    fun mustRedirect(path: String): Boolean {
+    fun mustRedirect(move: PendingMove): Boolean {
+        val path = move.book.path
         val name = paths.key(path)
+        // A migration moved the ignored book itself into staging. Finish that
+        // rename into a vacant reader name so cleanup can relinquish it there.
+        if (name in paths.ignored && readerPath(move.from) == path) return false
         return destination.layoutChanged(path, name, paths) || paths.files[name] != path
     }
 
@@ -435,7 +439,7 @@ private fun Destination.recoverMove(
     if (published) return reconcilePublished(move.book, plan, verified, move.from)
     if (staged) {
         check(verified(moving, move.book)) { "Staged book changed at $moving" }
-        val current = if (plan.mustRedirect(move.book.path)) redirectStagedMove(move) else move
+        val current = if (plan.mustRedirect(move)) redirectStagedMove(move) else move
         publishMove(current, resolveBook(current.book.path, createParents = true))
         records.pending = null
         return current.book

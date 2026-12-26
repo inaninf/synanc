@@ -237,6 +237,41 @@ class IndexTest {
         }
     }
 
+    @Test fun ignoringAStagedMigrationPreservesTheBookThroughRepeatedRecovery() {
+        val folder = "Books"
+        val root = Files.createDirectory(volume.resolve(folder))
+        val original = "What?.epub"
+        val translated = "What\uff1f.epub"
+        Files.write(root.resolve(original), "story".toByteArray())
+        assertThrows(IOException::class.java) {
+            sync(folder, mapOf(original to "story")) { records ->
+                object : Records by records {
+                    override fun forget(path: String) = throw IOException("after staging")
+                }
+            }
+        }
+        val ignored = setOf(original)
+        val other = mapOf("other" to "story")
+        val occupied = root.resolve(translated)
+        Files.write(occupied, "reader note".toByteArray())
+        assertThrows(IllegalStateException::class.java) { sync(folder, other, ignored = ignored) }
+        assertEquals("reader note", occupied.toFile().readText())
+        Files.move(occupied, volume.resolve("saved"))
+
+        // Another book has the same digest. It must not take the ignored copy.
+        assertThrows(IOException::class.java) {
+            sync(folder, other, ignored = ignored) { records ->
+                object : Records by records {
+                    override fun record(book: Book) = throw IOException("after publication")
+                }
+            }
+        }
+        assertEquals(Counts(downloaded = 1), sync(folder, other, ignored = ignored))
+        assertEquals(other + (translated to "story"), readerFiles(root))
+        assertEquals(Counts(removed = 1), sync(folder, emptyMap(), ignored = ignored))
+        assertEquals(mapOf(translated to "story"), readerFiles(root))
+    }
+
     @Test fun retryRepairsTheOldEditionAfterAnInterruptedSyncAndLaptopRollback() {
         val original = mapOf("book" to "good")
         val changes = listOf(book("book", "next".toByteArray()), book("moved", "good".toByteArray()))

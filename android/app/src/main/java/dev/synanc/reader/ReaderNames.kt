@@ -28,6 +28,8 @@ private fun readerName(part: String): String {
     }
 }
 
+internal fun readerPath(path: String) = components(path).joinToString("/", transform = ::readerName)
+
 internal class ManifestPaths(
     val books: List<Book>,
     val originals: Map<String, Book>,
