@@ -297,9 +297,32 @@ excludes Finder and Syncthing metadata.
 .syncthing.*.tmp
 ```
 
-On first sync the reader compares existing files at matching paths by size and SHA-256. It adopts
-identical copies and replaces differing ones with the laptop version. A download goes into a
-staging directory on the selected volume. The app verifies the length and digest before renaming
+### Names on Android
+
+Reader 0.2.2 and later use full-width equivalents for `"`, `*`, `:`, `<`, `>`, `?`,
+`\` and `|` in file and folder names. For example, `Shelf: A/What?.epub` becomes
+`Shelf： A/What？.epub`. Control characters and trailing spaces become visible symbols.
+Trailing periods become full-width periods. Laptop names stay unchanged. Write ignore
+rules using the laptop names.
+
+If an earlier sync stopped with "Operation not permitted" while moving a download,
+update the reader in place. Remove temporary ignore rules for the affected names.
+Keep the same book folder and leave **Recheck previously synced files** off to reuse
+completed checks. The existing server and pairing still work.
+
+If two laptop names would share a reader path or a translated name exceeds 255 UTF-8
+bytes, the reader stops before transfers. Rename one of the conflicting names on the
+laptop or shorten the long name. An unrecognized file already at a translated path
+must match the book to be adopted. If it differs, move it aside on the reader and retry.
+When the translated path is free, synanc can move a verified copy from the original
+spelling. It leaves differing originals and reader-only sidecars in place.
+
+### First sync and recovery
+
+On first sync the reader compares existing files by size and SHA-256. It adopts identical
+copies. At an exact laptop path it replaces a differing file with the laptop version.
+Translated names have the extra checks described above. A download goes into a staging
+directory on the selected volume. The app verifies the length and digest before renaming
 the file into place. A retry downloads an interrupted file from its beginning.
 
 The reader can remove a copy only after it has installed or adopted that path. Before
@@ -429,12 +452,13 @@ pairs through ADB reverse tunnels. Each phase opens a fresh process. The script 
 its tunnels, package and test data on exit. If the device disconnects during cleanup,
 remove the test package before retrying. Leave the regular synanc app installed.
 
-The test adopts synthetic books, checks a warm sync and adds a 1 MiB book. It then adds,
-moves, replaces and deletes files in a batch. Finally it cancels a replacement after a
-partial download, checks that the old book and a pending deletion survived, retries and
-checks another warm sync. Each phase compares file names and contents, including reader
-notes, with the expected tree. The independent audit reads the test files again outside
-the reported timings. Add `--books 5000 --batch 1000` for a larger run.
+The test adopts synthetic books, checks a warm sync and adds a 1 MiB book with punctuation
+that needs translation on Android. It then adds, moves, replaces and deletes files in
+a batch. Finally it cancels a replacement after a partial download, checks that the old
+book and a pending deletion survived, retries and checks another warm sync. Each phase
+compares file names and contents, including reader notes, with the expected tree.
+The independent audit reads the test files again outside the reported timings.
+Add `--books 5000 --batch 1000` for a larger run.
 
 For a reader already connected over wireless ADB, substitute its IPv4 address and ADB
 port for the example below. Use `--removable` to require a mounted card. By default the

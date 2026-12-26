@@ -22,7 +22,8 @@ SERVER = ROOT / "target/release/synanc"
 APK = ROOT / "android/app/build/outputs/apk/probe/app-probe.apk"
 PACKAGE = "dev.synanc.reader.probe"
 NOTES = "Fiction/Shelf 0/Book 0.sdr/notes.txt"
-SINGLE = "New Arrivals/One.epub"
+SINGLE = 'New: Arrivals/"One"?.epub'
+READER_SINGLE = "New\uff1a Arrivals/\uff02One\uff02\uff1f.epub"
 MIB = 1024 * 1024
 INSTALL_WAIT_SECONDS = 12
 
@@ -110,7 +111,8 @@ def tree_digest(root):
     files = {NOTES: sha256(b"reader note").hexdigest()}
     for path in root.rglob("*"):
         if path.is_file():
-            files[path.relative_to(root).as_posix()] = sha256(path.read_bytes()).hexdigest()
+            name = path.relative_to(root).as_posix()
+            files[READER_SINGLE if name == SINGLE else name] = sha256(path.read_bytes()).hexdigest()
     digest = sha256()
     for name, checksum in sorted(files.items()):
         digest.update(f"{checksum} {name}\n".encode())

@@ -59,6 +59,13 @@ lowercase SHA-256 digest. Paths use slash separators. Reject empty, dot, dot-dot
 components, duplicate names, file/directory conflicts, collisions on the destination
 volume and names inside the reserved staging directory. Different paths can share bytes.
 
+The server sends the original NFC names. Android readers from 0.2.2 translate restricted
+characters locally in every path component (see [Names on Android](README.md#names-on-android)).
+Check for collisions after translation and any volume-specific case folding, including
+collisions between directory names with different children. The reader index and journal
+use local paths. An ignored name protects both its original and translated spellings.
+Blob requests still identify content by digest.
+
 Validate the complete snapshot before replacing a working pairing or recovering an interrupted
 sync. Ignored paths obey the same relative path and Unicode rules. Reject repeated manifest
 or file fields and repeated entries in either list. A malformed list cannot authorize removals.
