@@ -306,17 +306,19 @@ Trailing periods become full-width periods. Laptop names stay unchanged. Write i
 rules using the laptop names.
 
 If an earlier sync stopped with "Operation not permitted" while moving a download,
-update the reader in place. Remove temporary ignore rules for the affected names.
+update the reader in place to 0.2.3 or later. Remove temporary ignore rules for the affected names.
 Keep the same book folder and leave **Recheck previously synced files** off to reuse
 completed checks. The existing server and pairing still work.
 
 If two laptop names would share a reader path, the reader stops before transfers.
 It also checks that each name fits 255 UTF-8 bytes and the full path fits 4095 bytes.
 Rename one of the conflicting names on the laptop or shorten the long path.
-An unrecognized file already at a translated path
-must match the book to be adopted. If it differs, move it aside on the reader and retry.
+An unrecognized file already at a translated path must match the book to be adopted.
+If it differs, move it aside on the reader and retry.
 When the translated path is free, synanc can move a verified copy from the original
 spelling. It leaves differing originals and reader-only sidecars in place.
+If you ignore the book after its original has moved into staging, the reader finishes
+the rename to the translated path and leaves that copy unmanaged.
 
 ### First sync and recovery
 
@@ -344,9 +346,9 @@ book is missing or different. Once staged, the book can finish moving without to
 file at the old name. If the laptop restores the old path before the sync completes and a reader
 file has taken its place, sync stops until you move that file aside.
 
-If the laptop now drops or ignores the destination of an interrupted move, or needs a directory
-there, the reader keeps the staged copy available for the new layout. It can still move the book
-locally even if the laptop changed its name again.
+For a laptop rename, the destination may disappear, become ignored or turn into a directory
+during an interruption. The reader keeps the staged copy available for the new layout.
+It can still move the book locally even if the laptop changed its name again.
 
 Keep the hidden `.synanc-*` staging folder in place. If it disappears, the reader rebuilds
 its index by checking matching files and leaves unrecognized copies alone. An upgrade from
