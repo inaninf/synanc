@@ -119,16 +119,23 @@ class Firefox:
         # Use Firefox's normal per-site exception in the disposable profile.
         # Never disable certificate validation for the browser session.
         panel = "document.querySelector('net-error-card')?.shadowRoot || document"
-        self.js(f"const panel = {panel}; (panel.getElementById('advanced-button') || el('advancedButton')).click()")
-        button = f"({panel}).getElementById('exception-button') || el('exceptionDialogButton')"
-        self.wait(f"Boolean({button})")
-        time.sleep(1.2)  # Firefox briefly disables this button after opening Advanced.
-        x, y = self.js(f"""
-            const button = {button};
-            button.scrollIntoView({{block: "center"}});
-            const r = button.getBoundingClientRect();
-            return [Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2)];
-        """)
+        advanced = f"({panel}).getElementById('advanced-button') || el('advancedButton')"
+        self.wait(f"Boolean(({advanced})?.getClientRects().length)")
+        self.js(f"({advanced}).click()")
+
+        # The warning can be redrawn while Firefox delays enabling the
+        # button. Find the current enabled button and measure it together.
+        def exception_position():
+            return self.js(f"""
+                const button = ({panel}).getElementById('exception-button') || el('exceptionDialogButton');
+                if (!button?.getClientRects().length || button.disabled) return null;
+                button.scrollIntoView({{block: "center"}});
+                const r = button.getBoundingClientRect();
+                if (!r.width || !r.height) return null;
+                return [Math.round(r.x + r.width / 2), Math.round(r.y + r.height / 2)];
+            """)
+
+        x, y = wait_for(exception_position, "enabled Firefox certificate exception button")
         self.command("PerformActions", actions=[{
             "type": "pointer", "id": "mouse", "parameters": {"pointerType": "mouse"}, "actions": [
                 {"type": "pointerMove", "x": x, "y": y},
