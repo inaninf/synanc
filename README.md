@@ -301,7 +301,7 @@ excludes Finder and Syncthing metadata.
 
 Reader 0.2.2 and later use full-width equivalents for `"`, `*`, `:`, `<`, `>`, `?`,
 `\` and `|` in file and folder names. For example, `Shelf: A/What?.epub` becomes
-`Shelf： A/What？.epub`. Control characters and trailing spaces become visible symbols.
+`Shelf： A/What？.epub`. ASCII control characters and trailing spaces become visible symbols.
 Trailing periods become full-width periods. Laptop names stay unchanged. Write ignore
 rules using the laptop names.
 
@@ -310,9 +310,10 @@ update the reader in place. Remove temporary ignore rules for the affected names
 Keep the same book folder and leave **Recheck previously synced files** off to reuse
 completed checks. The existing server and pairing still work.
 
-If two laptop names would share a reader path or a translated name exceeds 255 UTF-8
-bytes, the reader stops before transfers. Rename one of the conflicting names on the
-laptop or shorten the long name. An unrecognized file already at a translated path
+If two laptop names would share a reader path, the reader stops before transfers.
+It also checks that each name fits 255 UTF-8 bytes and the full path fits 4095 bytes.
+Rename one of the conflicting names on the laptop or shorten the long path.
+An unrecognized file already at a translated path
 must match the book to be adopted. If it differs, move it aside on the reader and retry.
 When the translated path is free, synanc can move a verified copy from the original
 spelling. It leaves differing originals and reader-only sidecars in place.

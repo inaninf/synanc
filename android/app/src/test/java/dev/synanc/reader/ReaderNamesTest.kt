@@ -223,4 +223,18 @@ class ReaderNamesTest {
         assertEquals("story", root.resolve("$stem\uff1a").readText())
         assertEquals(Counts(), sync(files, recheck = true))
     }
+
+    @Test fun boundTheWholeTranslatedPathBeforePairingOrRecovery() {
+        val path = (":".repeat(85) + "/").repeat(16) + "end"
+        val book = book(path, "new".toByteArray())
+        assertThrows(FileSystemException::class.java) { Manifest("library", listOf(book), emptySet()).validate() }
+        // The relative name fits, but the destination root pushes it past the limit.
+        val relative = ("x".repeat(255) + "/").repeat(15) + "x".repeat(250)
+        val interrupted = PendingAddition(book("old", "data".toByteArray()))
+        records.pending = interrupted
+        stage.resolve("partial").writeText("data")
+        assertThrows(FileSystemException::class.java) { sync(mapOf(relative to "new")) }
+        assertEquals(interrupted, records.pending)
+        assertEquals("data", stage.resolve("partial").readText())
+    }
 }

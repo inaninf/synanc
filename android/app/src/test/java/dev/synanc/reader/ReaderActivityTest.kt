@@ -442,6 +442,13 @@ class ReaderActivityTest {
                 pair("b".repeat(64), 1, files = """[{"path":"$path","size":0,"sha256":"$digest"}]""")
                 checkSavedPairing()
             }
+            for (paths in listOf(listOf("A?", "A\uff1f"), listOf(":".repeat(86)))) {
+                val files = paths.joinToString(",", "[", "]") {
+                    """{"path":"$it","size":0,"sha256":"${"a".repeat(64)}"}"""
+                }
+                pair("b".repeat(64), 1, files = files)
+                checkSavedPairing()
+            }
 
             pair("b".repeat(64), 1, release = "5.1.0")
             assertTrue(activity.findViewById<View>(R.id.book_settings).isShown)

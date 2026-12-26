@@ -6,6 +6,7 @@ import java.text.Normalizer
 
 private val digestPattern = Regex("[0-9a-f]{64}")
 internal const val MAX_NAME_BYTES = 255
+private const val MAX_PATH_BYTES = 4095 // Leave room for the terminating NUL in PATH_MAX.
 
 // MediaProvider checks every component of a rename destination, even with
 // all-files access. Use full-width punctuation and Unicode control pictures.
@@ -28,11 +29,11 @@ private fun readerName(part: String): String {
     }
 }
 
-internal fun readerPath(path: String) = components(path).joinToString("/", transform = ::readerName)
+internal fun readerPath(parts: List<String>) = parts.joinToString("/", transform = ::readerName)
 
 internal class ManifestPaths(
     val books: List<Book>,
-    val originals: Map<String, Book>,
+    val originalByLocalPath: Map<String, Book>,
     val files: Map<String, String>,
     val directories: Map<String, String>,
     val ignored: Set<String>,
@@ -48,14 +49,15 @@ internal class ManifestPaths(
     }
 }
 
-// Pairing has no destination yet. Check the wire names before saving a
-// connection, then apply the destination's own collision rules at sync time.
+// Check translation even at pairing. Only the destination's root, staging
+// directory and case rules must wait until the user selects a folder.
 internal fun Manifest.validate() {
     validatePaths(this, null) { it }
 }
 
 internal fun validatePaths(manifest: Manifest, stage: Path?, key: (String) -> String): ManifestPaths {
     val reserved = stage?.let { key(it.fileName.toString()) }
+    val rootBytes = stage?.parent?.toString()?.toByteArray()?.size ?: 0
     fun partsOf(path: String): List<String> {
         require(Normalizer.isNormalized(path, Normalizer.Form.NFC) &&
             (!path.any { it.isSurrogate() } || Charsets.UTF_8.newEncoder().canEncode(path))) {
@@ -66,33 +68,50 @@ internal fun validatePaths(manifest: Manifest, stage: Path?, key: (String) -> St
 
     val files = HashMap<String, String>()
     val directories = HashMap<String, String>()
-    val originalNames = HashMap<String, String>()
-    val originals = HashMap<String, Book>()
+    val sourceByKey = HashMap<String, String>()
+    val originalByLocalPath = HashMap<String, Book>()
     val ignored = HashSet<String>()
     for (path in manifest.ignored) {
         val parts = partsOf(path)
         require(key(parts.first()) != reserved) { "Reserved staging directory" }
         // Older readers may still own the original spelling.
         ignored.add(key(path))
-        if (stage != null) ignored.add(key(parts.joinToString("/", transform = ::readerName)))
+        ignored.add(key(readerPath(parts)))
     }
     val books = manifest.files.map { book ->
+        // Bound the path before retaining its directory prefixes. Translation
+        // never shortens a component, and separators count toward the limit.
+        fun tooLong(): Nothing = throw FileSystemException(
+            book.path.take(160), null, "Shorten the path to fit $MAX_PATH_BYTES bytes on Android."
+        )
+        if (book.path.length > MAX_PATH_BYTES) tooLong()
         val parts = partsOf(book.path)
         require(book.size >= 0 && digestPattern.matches(book.sha256)) { "Invalid entry for ${book.path}" }
-        var prefix = ""
-        var source = ""
-        for ((index, part) in parts.withIndex()) {
-            val local = if (stage == null) part else readerName(part)
-            if (stage != null && local.toByteArray().size > MAX_NAME_BYTES) {
-                val reason = "Shorten '$part' on the laptop to fit $MAX_NAME_BYTES bytes on Android."
+        val names = parts.map(::readerName)
+        var bytes = rootBytes
+        for ((i, name) in names.withIndex()) {
+            val length = name.toByteArray().size
+            if (length > MAX_NAME_BYTES) {
+                val reason = "Shorten '${parts[i]}' on the laptop to fit $MAX_NAME_BYTES bytes on Android."
                 throw FileSystemException(book.path, null, reason)
             }
-            source = if (index == 0) part else "$source/$part"
+            bytes += 1 + length
+            if (bytes > MAX_PATH_BYTES) tooLong()
+        }
+        val translated = names != parts
+        var prefix = ""
+        var source = ""
+        for ((index, local) in names.withIndex()) {
             prefix = if (index == 0) local else "$prefix/$local"
+            source = when {
+                !translated -> prefix
+                index == 0 -> parts.first()
+                else -> "$source/${parts[index]}"
+            }
             val spelling = key(prefix)
             require(index != 0 || spelling != reserved) { "Reserved staging directory" }
             // Distinct folders must not merge even when their children have different names.
-            val prior = originalNames.putIfAbsent(spelling, source)
+            val prior = sourceByKey.putIfAbsent(spelling, source)
             require(prior == null || prior == source) {
                 "Laptop paths '$prior' and '$source' share a reader name. Rename one on the laptop."
             }
@@ -105,10 +124,10 @@ internal fun validatePaths(manifest: Manifest, stage: Path?, key: (String) -> St
                 directories[spelling] = prefix
             }
         }
-        if (prefix == book.path) book else {
-            originals[prefix] = book
+        if (!translated) book else {
+            originalByLocalPath[prefix] = book
             book.copy(path = prefix)
         }
     }
-    return ManifestPaths(books, originals, files, directories, ignored, key)
+    return ManifestPaths(books, originalByLocalPath, files, directories, ignored, key)
 }
